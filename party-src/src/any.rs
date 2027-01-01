@@ -20,6 +20,7 @@ pub struct Setup {
     pub rounds: u32,
     pub trial: bool,
     pub two_hands: bool,
+    pub teams: bool,
 }
 
 impl Any {
@@ -27,7 +28,7 @@ impl Any {
         match s.kind {
             Kind::Rocket => Any::Rocket(Rocket::new(players, s.rounds, s.trial, seed)),
             Kind::Traffic => Any::Traffic(Traffic::new(players, s.trial, seed)),
-            Kind::Rps => Any::Rps(Rps::new(players, s.rounds, s.two_hands, s.trial, seed)),
+            Kind::Rps => Any::Rps(Rps::new(players, s.rounds, s.two_hands, s.teams, s.trial, seed)),
             Kind::Marble => Any::Marble(Marbles::new(players, s.rounds, s.trial, seed)),
             Kind::Monster => Any::Monster(Royale::new(players, s.rounds, s.trial, seed)),
         }
@@ -70,7 +71,7 @@ mod tests {
             for n in [2, 3, 15, 22, 30, 40] {
                 for trial in [false, true] {
                     for two_hands in [false, true] {
-                        let s = Setup { kind: info.kind, rounds: info.rounds, trial, two_hands };
+                        let s = Setup { kind: info.kind, rounds: info.rounds, trial, two_hands, teams: two_hands ^ (n % 2 == 0) };
                         let mut g = Any::new(s, &players(n), 1234 + n as u64);
                         let mut secs = 0.0;
                         while !g.game().over() {
@@ -80,12 +81,17 @@ mod tests {
                             g.game_mut().tick(0.05);
                             g.game_mut().take_fx();
                             secs += 0.05;
+                            // Views must stay small at every moment, not only at the end.
+                            if (secs * 20.0) as u32 % 20 == 0 {
+                                let size = serde_json::to_string(&g.game().view(1)).unwrap().len();
+                                assert!(size < 15_000, "{} sends {size} bytes", info.name);
+                            }
                             assert!(secs < 1500.0, "{} with {n} never ended", info.name);
                         }
                         for id in 1..=n {
                             let v = g.game().view(id);
                             assert!(!v.title.is_empty());
-                            assert!(serde_json::to_string(&v).unwrap().len() < 12_000);
+                            assert!(serde_json::to_string(&v).unwrap().len() < 15_000);
                         }
                         if !trial && n == 30 && !two_hands {
                             println!("{}: {n} players, {:.0}s", info.name, secs);

@@ -69,6 +69,8 @@ pub struct Choice {
     pub desc: String,
     pub action: Action,
     pub on: bool,
+    /// Heading shown above the first choice of a group.
+    pub group: String,
 }
 
 /// A still picture of a board that the phone can tap. Nothing on it moves.
@@ -79,6 +81,8 @@ pub struct Pad {
     /// Only taps above this line count.
     pub tap_h: u16,
     pub dots: Vec<Dot>,
+    /// Walls and ramps: x1, y1, x2, y2.
+    pub lines: Vec<[u16; 4]>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]

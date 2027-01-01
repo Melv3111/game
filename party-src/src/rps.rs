@@ -1,12 +1,45 @@
 //! RPS Royale 2.0: the same rules as the first version, but phones never receive
 //! the moving pieces, which is what made rounds one and two lag.
 use crate::game::{choice, Fx, Game};
+use crate::traffic::{TEAM_COLORS, TEAM_NAMES};
 use crate::rng::Rng;
 use crate::view::{Action, Dot, Pad, View};
 
 pub const W: f32 = 1920.0;
 pub const H: f32 = 1080.0;
-const PICK_SECS: f32 = 10.0;
+const PICK_SECS: f32 = 16.0;
+const POWER: u32 = 30;
+const SWITCH: u32 = 50;
+const HAUNT: u32 = 60;
+const PICKUP_EVERY: f32 = 4.0;
+
+/// One per round, on one of your pieces. Each round you are offered two.
+pub const POWERS: [(&str, &str); 6] = [
+    ("Shield", "Survives one loss"),
+    ("Turbo", "Moves much faster"),
+    ("Giant", "Big and hard to avoid"),
+    ("Ghost", "Untouchable for the first 8 seconds"),
+    ("Bomb", "Takes its killer down with it"),
+    ("Joker", "Beats any hand once"),
+];
+const SHIELD: u8 = 0;
+const TURBO: u8 = 1;
+const GIANT: u8 = 2;
+const GHOST: u8 = 3;
+const BOMB: u8 = 4;
+const JOKER: u8 = 5;
+
+/// Twists that hit a whole round.
+pub const EVENTS: [(&str, &str); 5] = [
+    ("", ""),
+    ("Reverse", "Everything flips: scissors beats rock, rock beats paper, paper beats scissors"),
+    ("Frenzy", "Everyone moves far faster"),
+    ("Big heads", "Every piece is huge"),
+    ("Pillars", "Obstacles block the middle"),
+];
+pub const PILLARS: [(f32, f32, f32); 3] = [(560.0, 380.0, 80.0), (1360.0, 380.0, 80.0), (960.0, 760.0, 100.0)];
+/// Things that drop into the arena: shield, freeze everyone else, new hand.
+pub const PICKUPS: [&str; 3] = ["Shield", "Freeze", "Swap"];
 const BOUNCE_SECS: f32 = 25.0;
 const DUEL_SECS: f32 = 8.0;
 const REVEAL_SECS: f32 = 4.0;
@@ -49,6 +82,16 @@ pub struct Fighter {
     /// The hand they play in the reveal.
     pub pick: Option<u8>,
     slot: usize,
+    pub team: usize,
+    offer: [u8; 2],
+    /// The chosen power and which piece carries it.
+    power: Option<(u8, usize)>,
+    /// The one live hand switch has not been used this round.
+    switch: bool,
+    haunted: bool,
+    pub kos: u32,
+    /// Won by taking out the crowned player: every piece starts shielded.
+    bounty: bool,
 }
 
 pub struct Piece {
@@ -59,6 +102,15 @@ pub struct Piece {
     vx: f32,
     vy: f32,
     pub dead: bool,
+    pub shield: bool,
+    pub turbo: bool,
+    pub giant: bool,
+    pub ghost: bool,
+    pub bomb: bool,
+    pub joker: bool,
+    /// Seconds during which it cannot be hit or hit others.
+    pub safe: f32,
+    pub frozen: f32,
 }
 
 pub struct Rps {
@@ -72,6 +124,14 @@ pub struct Rps {
     trial: bool,
     pub fighters: Vec<Fighter>,
     pub pieces: Vec<Piece>,
+    /// How far the arena has closed in.
+    pub zone: f32,
+    pub teams: bool,
+    pub event: u8,
+    pub pickups: Vec<(f32, f32, u8)>,
+    next_pickup: f32,
+    /// Who last grabbed a drop, and how long the big screen keeps saying so.
+    pub grabbed: (String, f32),
     pub face: Vec<u32>,
     /// How many more players may go out this round.
     quota: u32,
@@ -81,16 +141,32 @@ pub struct Rps {
 }
 
 impl Rps {
-    pub fn new(players: &[(u32, String)], rounds: u32, two_hands: bool, trial: bool, seed: u64) -> Self {
-        let fighters = players
+    pub fn new(players: &[(u32, String)], rounds: u32, two_hands: bool, teams: bool, trial: bool, seed: u64) -> Self {
+        let mut rng = Rng::new(seed);
+        // 2 teams for a small room, up to 4 for a full one.
+        let count = if players.len() < 10 { 2 } else if players.len() < 20 { 3 } else { 4 };
+        let mut order: Vec<usize> = (0..players.len()).collect();
+        for i in (1..order.len()).rev() {
+            order.swap(i, rng.below(i + 1));
+        }
+        let mut fighters: Vec<Fighter> = players
             .iter()
             .map(|(id, name)| Fighter {
                 id: *id, name: name.clone(), lives: 2,
                 picks: [None; 2], spots: [None; 2], pick: None, slot: 0,
+                team: 0, offer: [0, 1], power: None, switch: true, haunted: false, kos: 0, bounty: false,
             })
             .collect();
+        for (n, &i) in order.iter().enumerate() {
+            fighters[i].team = n % count;
+        }
         let mut g = Rps {
-            rng: Rng::new(seed),
+            rng,
+            teams: teams && players.len() > 2,
+            event: 0,
+            pickups: vec![],
+            next_pickup: 0.0,
+            grabbed: (String::new(), 0.0),
             phase: Phase::Pick,
             left: PICK_SECS,
             age: 0.0,
@@ -100,6 +176,7 @@ impl Rps {
             trial,
             fighters,
             pieces: vec![],
+            zone: 0.0,
             face: vec![],
             quota: 0,
             out: vec![],
@@ -125,16 +202,47 @@ impl Rps {
         self.age = 0.0;
     }
 
+    /// True once only one team still has players.
+    pub fn one_team(&self) -> bool {
+        let mut left = self.fighters.iter().filter(|f| f.lives > 0).map(|f| f.team);
+        let first = left.next();
+        self.teams && left.all(|t| Some(t) == first)
+    }
+
+    /// Whoever has the most knockouts wears the crown.
+    pub fn crowned(&self) -> Option<u32> {
+        self.fighters.iter().filter(|f| f.lives > 0 && f.kos > 0).max_by_key(|f| f.kos).map(|f| f.id)
+    }
+
+    /// Does hand `a` beat hand `b` this round?
+    fn wins(&self, a: u8, b: u8) -> bool {
+        if self.event == 1 { beats(b, a) } else { beats(a, b) }
+    }
+
+    pub fn piece_radius(&self, p: &Piece) -> f32 {
+        let r = radius(self.pieces.iter().filter(|p| !p.dead).count());
+        r * if p.giant { 1.7 } else { 1.0 } * if self.event == 3 { 1.5 } else { 1.0 }
+    }
+
     fn clear_picks(&mut self) {
         for f in &mut self.fighters {
             f.picks = [None; 2];
             f.spots = [None; 2];
             f.pick = None;
             f.slot = 0;
+            f.power = None;
+            f.switch = true;
+            f.haunted = false;
+            let a = self.rng.below(POWERS.len());
+            let b = (a + 1 + self.rng.below(POWERS.len() - 1)) % POWERS.len();
+            f.offer = [a as u8, b as u8];
         }
     }
 
     fn next_round(&mut self) {
+        if self.one_team() && !self.trial {
+            return self.win();
+        }
         if self.alive() <= 2 && !(self.trial && self.round == 0) {
             return self.duel();
         }
@@ -142,6 +250,11 @@ impl Rps {
         self.pieces.clear();
         self.face.clear();
         self.round += 1;
+        // The first round is plain, so everyone learns the basics.
+        self.event = if self.round < 2 { 0 } else { 1 + self.rng.below(EVENTS.len() - 1) as u8 };
+        if self.event > 0 {
+            self.fx.push(Fx::Callout(EVENTS[self.event as usize].0.to_uppercase()));
+        }
         self.enter(Phase::Pick, PICK_SECS);
     }
 
@@ -151,6 +264,7 @@ impl Rps {
             return self.win();
         }
         self.clear_picks();
+        self.event = 0;
         self.enter(Phase::Duel, DUEL_SECS);
     }
 
@@ -170,22 +284,43 @@ impl Rps {
                     + self.rng.below(4) as f32 * std::f32::consts::FRAC_PI_2
                     + self.rng.range(-0.25, 0.25);
                 let hand = f.picks[k].unwrap_or_else(|| self.rng.below(3) as u8);
-                self.pieces.push(Piece { owner: f.id, hand, x, y, vx: a.cos() * 110.0, vy: a.sin() * 110.0, dead: false });
+                let has = |p: u8| f.power == Some((p, k)) || (f.power == Some((p, 1)) && f.lives == 1);
+                self.pieces.push(Piece {
+                    owner: f.id, hand, x, y, vx: a.cos() * 110.0, vy: a.sin() * 110.0, dead: false,
+                    shield: has(SHIELD) || f.bounty, turbo: has(TURBO), giant: has(GIANT), ghost: has(GHOST),
+                    bomb: has(BOMB), joker: has(JOKER), safe: 0.0, frozen: 0.0,
+                });
             }
         }
         let rounds_left = (self.rounds + 1).saturating_sub(self.round).max(1);
         self.quota = (self.alive() as u32).saturating_sub(2).div_ceil(rounds_left).max(1);
         self.carry = 0.0;
+        self.zone = 0.0;
+        self.pickups.clear();
+        self.grabbed.1 = 0.0;
+        self.next_pickup = 3.0;
+        for f in &mut self.fighters {
+            f.bounty = false;
+        }
         self.enter(Phase::Bounce, BOUNCE_SECS);
     }
 
     fn step(&mut self, dt: f32, age: f32) {
         let r = radius(self.pieces.iter().filter(|p| !p.dead).count());
-        let speed = if age > 15.0 { 1.0 + (age - 15.0) * 0.1 } else { 1.0 };
-        let (left, top) = (W * shrink(age), H * shrink(age));
+        let rush = if age > 15.0 { 1.0 + (age - 15.0) * 0.1 } else { 1.0 };
+        let speed = rush * if self.event == 2 { 1.9 } else { 1.0 };
+        self.zone = shrink(age);
+        let (left, top) = (W * self.zone, H * self.zone);
+        let pillars = self.event == 4;
         for p in self.pieces.iter_mut().filter(|p| !p.dead) {
-            p.x += p.vx * speed * dt;
-            p.y += p.vy * speed * dt;
+            p.safe -= dt;
+            if p.frozen > 0.0 {
+                p.frozen -= dt;
+                continue;
+            }
+            let v = speed * if p.turbo { 1.8 } else { 1.0 };
+            p.x += p.vx * v * dt;
+            p.y += p.vy * v * dt;
             if p.x < left + r {
                 p.x = left + r;
                 p.vx = p.vx.abs();
@@ -202,25 +337,57 @@ impl Rps {
                 p.y = H - top - r - 24.0;
                 p.vy = -p.vy.abs();
             }
+            if pillars {
+                for &(cx, cy, cr) in &PILLARS {
+                    let (dx, dy) = (p.x - cx, p.y - cy);
+                    let d = dx.hypot(dy);
+                    if d < cr + r && d > 0.0 {
+                        let (nx, ny) = (dx / d, dy / d);
+                        p.x = cx + nx * (cr + r);
+                        p.y = cy + ny * (cr + r);
+                        let into = p.vx * nx + p.vy * ny;
+                        if into < 0.0 {
+                            p.vx -= 2.0 * into * nx;
+                            p.vy -= 2.0 * into * ny;
+                        }
+                    }
+                }
+            }
         }
+        if age >= self.next_pickup && self.pickups.len() < 3 {
+            self.next_pickup = age + PICKUP_EVERY;
+            let x = self.rng.range(left + 120.0, W - left - 120.0);
+            let y = self.rng.range(top + 120.0, H - top - 140.0);
+            self.pickups.push((x, y, self.rng.below(PICKUPS.len()) as u8));
+            self.fx.push(Fx::Tick);
+        }
+        // Drops the arena has shrunk past are gone.
+        self.pickups.retain(|&(x, y, _)| x > left && x < W - left && y > top && y < H - top);
+        self.grabbed.1 -= dt;
+        self.collect();
         if age < 1.5 {
             return;
         }
         for i in 0..self.pieces.len() {
             for j in i + 1..self.pieces.len() {
                 let (a, b) = (&self.pieces[i], &self.pieces[j]);
-                if a.dead || b.dead {
+                if a.dead || b.dead || (age < 8.0 && (a.ghost || b.ghost)) {
                     continue;
                 }
+                let min = self.piece_radius(a) + self.piece_radius(b);
                 let (dx, dy) = (b.x - a.x, b.y - a.y);
-                if dx.abs() >= r * 2.0 || dy.abs() >= r * 2.0 {
+                if dx.abs() >= min || dy.abs() >= min {
                     continue;
                 }
                 let d = dx.hypot(dy);
-                if d >= r * 2.0 {
+                if d >= min {
                     continue;
                 }
-                if a.owner == b.owner || a.hand == b.hand || self.quota < 1 || self.alive() < 3 {
+                let (Some(fa), Some(fb)) = (self.find(a.owner), self.find(b.owner)) else { continue };
+                let friends = a.owner == b.owner || (self.teams && self.fighters[fa].team == self.fighters[fb].team);
+                let a_wins = if a.joker != b.joker { Some(a.joker) } else if a.hand == b.hand || a.joker { None } else { Some(self.wins(a.hand, b.hand)) };
+                let calm = friends || self.quota < 1 || self.alive() < 3 || a.safe > 0.0 || b.safe > 0.0;
+                let Some(a_wins) = a_wins.filter(|_| !calm) else {
                     let (nx, ny) = if d > 0.0 { (dx / d, dy / d) } else { (1.0, 0.0) };
                     let along = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
                     if along > 0.0 {
@@ -229,20 +396,77 @@ impl Rps {
                         self.pieces[j].vx += along * nx;
                         self.pieces[j].vy += along * ny;
                     }
-                } else {
-                    let loser = if beats(a.hand, b.hand) { j } else { i };
-                    let (x, y, owner) = (self.pieces[loser].x, self.pieces[loser].y, self.pieces[loser].owner);
-                    self.pieces[loser].dead = true;
-                    let Some(f) = self.find(owner) else { continue };
-                    self.fighters[f].lives = self.fighters[f].lives.saturating_sub(1);
-                    self.fx.push(Fx::Boom { x, y });
-                    if self.fighters[f].lives == 0 {
-                        self.quota -= 1;
-                        self.out.push(owner);
-                        self.fx.push(Fx::Out { x, y, name: self.fighters[f].name.clone() });
-                    }
+                    continue;
+                };
+                let (winner, loser) = if a_wins { (i, j) } else { (j, i) };
+                // A joker is spent by using it.
+                self.pieces[winner].joker = false;
+                if self.pieces[loser].shield {
+                    let (x, y) = (self.pieces[loser].x, self.pieces[loser].y);
+                    self.pieces[loser].shield = false;
+                    self.pieces[loser].safe = 1.0;
+                    self.fx.push(Fx::Burst { x, y });
+                    continue;
+                }
+                let bomb = self.pieces[loser].bomb;
+                let killer = self.pieces[winner].owner;
+                self.kill(loser, killer);
+                if bomb && self.quota > 0 && self.alive() > 2 && !self.pieces[winner].dead {
+                    let (x, y) = (self.pieces[winner].x, self.pieces[winner].y);
+                    let bomber = self.pieces[loser].owner;
+                    self.fx.push(Fx::Burst { x, y });
+                    self.kill(winner, bomber);
                 }
             }
+        }
+    }
+
+    fn collect(&mut self) {
+        let mut taken = vec![];
+        for (k, &(x, y, kind)) in self.pickups.iter().enumerate() {
+            let hit = self.pieces.iter().position(|p| !p.dead && (p.x - x).hypot(p.y - y) < self.piece_radius(p) + 26.0);
+            if let Some(i) = hit {
+                taken.push((k, i, kind));
+            }
+        }
+        for &(k, i, kind) in taken.iter().rev() {
+            self.pickups.remove(k);
+            let owner = self.pieces[i].owner;
+            let who = self.name(owner).to_string();
+            match kind {
+                0 => self.pieces[i].shield = true,
+                1 => {
+                    for p in self.pieces.iter_mut().filter(|p| p.owner != owner) {
+                        p.frozen = 2.0;
+                    }
+                }
+                _ => self.pieces[i].hand = (self.pieces[i].hand + 1) % 3,
+            }
+            self.grabbed = (format!("{who} grabbed {}", PICKUPS[kind as usize]), 2.0);
+            let (x, y) = (self.pieces[i].x, self.pieces[i].y);
+            self.fx.push(Fx::Burst { x, y });
+        }
+    }
+
+    fn kill(&mut self, piece: usize, by: u32) {
+        let (x, y, owner) = (self.pieces[piece].x, self.pieces[piece].y, self.pieces[piece].owner);
+        let crowned = self.crowned() == Some(owner);
+        self.pieces[piece].dead = true;
+        let Some(f) = self.find(owner) else { return };
+        self.fighters[f].lives = self.fighters[f].lives.saturating_sub(1);
+        self.fx.push(Fx::Boom { x, y });
+        if let Some(k) = self.find(by) {
+            self.fighters[k].kos += 1;
+            if crowned {
+                self.fighters[k].bounty = true;
+                let who = self.fighters[k].name.clone();
+                self.fx.push(Fx::Callout(format!("{who} took the crown")));
+            }
+        }
+        if self.fighters[f].lives == 0 {
+            self.quota = self.quota.saturating_sub(1);
+            self.out.push(owner);
+            self.fx.push(Fx::Out { x, y, name: self.fighters[f].name.clone() });
         }
     }
 
@@ -258,11 +482,42 @@ impl Rps {
     }
 }
 
+impl Rps {
+    /// What a phone can still do while the pieces are moving.
+    fn live(&mut self, i: usize, n: u32) {
+        let (id, lives) = (self.fighters[i].id, self.fighters[i].lives);
+        if (SWITCH..SWITCH + 3).contains(&n) && lives > 0 && self.fighters[i].switch {
+            self.fighters[i].switch = false;
+            let mine: Vec<(f32, f32)> = self.pieces.iter_mut().filter(|p| p.owner == id && !p.dead).map(|p| {
+                p.hand = (n - SWITCH) as u8;
+                (p.x, p.y)
+            }).collect();
+            for (x, y) in mine {
+                self.fx.push(Fx::Burst { x, y });
+            }
+        } else if n == HAUNT && lives == 0 && !self.fighters[i].haunted {
+            let live: Vec<usize> = (0..self.pieces.len()).filter(|&k| !self.pieces[k].dead).collect();
+            if live.is_empty() {
+                return;
+            }
+            self.fighters[i].haunted = true;
+            let k = live[self.rng.below(live.len())];
+            self.pieces[k].hand = (self.pieces[k].hand + 1 + self.rng.below(2) as u8) % 3;
+            let (x, y) = (self.pieces[k].x, self.pieces[k].y);
+            let who = self.fighters[i].name.clone();
+            self.fx.push(Fx::Throw { banana: true, to: (x, y), by: who });
+        }
+    }
+}
+
 impl Game for Rps {
     fn act(&mut self, id: u32, action: &Action) {
         let (phase, two) = (self.phase, self.two_hands);
         let in_face = self.face.contains(&id);
         let Some(i) = self.find(id) else { return };
+        if let (Phase::Bounce, Action::Choose(n)) = (phase, action) {
+            return self.live(i, *n);
+        }
         let f = &mut self.fighters[i];
         if f.lives == 0 {
             return;
@@ -287,6 +542,12 @@ impl Game for Rps {
             }
             (Phase::Pick, Action::Choose(n)) | (Phase::Duel, Action::Choose(n)) if (SLOT..SLOT + 2).contains(n) => {
                 f.slot = ((*n - SLOT) as usize).min(slots - 1);
+            }
+            (Phase::Pick, Action::Choose(n)) if (POWER..POWER + POWERS.len() as u32).contains(n) => {
+                let power = (*n - POWER) as u8;
+                if f.offer.contains(&power) {
+                    f.power = Some((power, f.slot.min(slots - 1)));
+                }
             }
             (Phase::Pick, Action::Spot(x, y)) => {
                 let k = f.slot.min(slots - 1);
@@ -313,14 +574,14 @@ impl Game for Rps {
             }
             Phase::Bounce => {
                 self.carry += dt;
-                while self.carry >= STEP && self.alive() > 2 {
+                while self.carry >= STEP && self.alive() > 2 && !self.one_team() {
                     self.carry -= STEP;
                     let age = self.age - self.carry;
                     self.step(STEP, age);
                 }
                 let live: Vec<u8> = self.pieces.iter().filter(|p| !p.dead).map(|p| p.hand).collect();
                 let stale = self.age > 3.0 && live.iter().all(|&h| Some(&h) == live.first());
-                if self.alive() <= 2 || self.left <= 0.0 || stale || self.quota < 1 {
+                if self.alive() <= 2 || self.one_team() || self.left <= 0.0 || stale || self.quota < 1 {
                     self.enter(Phase::Pause, 1.5);
                 }
             }
@@ -380,6 +641,7 @@ impl Game for Rps {
                         return self.duel();
                     }
                     let loser = if beats(x, y) { b } else { a };
+                    self.event = 0;
                     self.fighters[loser].lives = 0;
                     self.out.push(self.fighters[loser].id);
                     self.win();
@@ -412,6 +674,14 @@ impl Game for Rps {
             ..View::default()
         };
         if self.phase == Phase::Over {
+            if self.teams && !self.trial && self.one_team() {
+                if let Some(w) = self.face.first().and_then(|&c| self.find(c)).map(|i| self.fighters[i].team) {
+                    let mine = self.find(id).is_some_and(|i| self.fighters[i].team == w);
+                    v.title = if mine { "Your team won".into() } else { format!("{} team wins", TEAM_NAMES[w]) };
+                    v.sub = String::new();
+                    return v;
+                }
+            }
             let champ = (self.face.len() == 1).then(|| self.face[0]);
             v.title = match champ {
                 Some(c) if c == id => "You won".into(),
@@ -425,9 +695,29 @@ impl Game for Rps {
             return v;
         };
         let f = &self.fighters[i];
+        if self.teams {
+            v.color = Some(TEAM_COLORS[f.team]);
+            v.news.push(format!("You are on the {} team. Teammates can't hurt you", TEAM_NAMES[f.team]));
+        }
+        if self.event > 0 {
+            let (name, what) = EVENTS[self.event as usize];
+            v.news.push(format!("{name}: {what}"));
+        }
+        if self.crowned() == Some(id) {
+            v.news.push("You wear the crown. Others want it".into());
+        }
         if f.lives == 0 {
-            v.sub = format!("You're out. {} still playing", self.alive());
+            v.sub = format!("You're a ghost. {} still playing", self.alive());
+            if self.phase == Phase::Bounce && !f.haunted {
+                v.choices.push(choice("Haunt", "Change one random piece's hand. Once a round", Action::Choose(HAUNT), false));
+            }
             return v;
+        }
+        if self.phase == Phase::Bounce && f.switch {
+            v.sub = "Switch hands once while they move".into();
+            for h in 0..3 {
+                v.choices.push(choice(format!("{} {}", HANDS[h], NAMES[h]), "", Action::Choose(SWITCH + h as u32), false));
+            }
         }
         v.big = if f.lives == 2 { "2 pieces".into() } else { "1 piece".into() };
         let hand_label = |k: usize| f.picks[k].map_or("?", |h| HANDS[h as usize]);
@@ -452,7 +742,7 @@ impl Game for Rps {
                 v.choices.push(choice(format!("{} {}", HANDS[h], NAMES[h]), "", Action::Choose(h as u32), f.picks[slot] == Some(h as u8)));
             }
             if self.phase == Phase::Pick {
-                let dots = (0..slots)
+                let mut dots: Vec<Dot> = (0..slots)
                     .filter_map(|k| {
                         f.spots[k].map(|(x, y)| Dot {
                             x: x as u16,
@@ -463,7 +753,16 @@ impl Game for Rps {
                         })
                     })
                     .collect();
-                v.pad = Some(Pad { w: W as u16, h: H as u16, tap_h: H as u16, dots });
+                if self.event == 4 {
+                    dots.extend(PILLARS.iter().map(|&(x, y, r)| Dot { x: x as u16, y: y as u16, r: r as u16, color: "#8d96a6".into(), label: String::new() }));
+                }
+                for &power in &f.offer {
+                    let (name, what) = POWERS[power as usize];
+                    let mut c = choice(name, what, Action::Choose(POWER + power as u32), f.power == Some((power, slot)));
+                    c.group = "Power for this piece (one per round)".into();
+                    v.choices.push(c);
+                }
+                v.pad = Some(Pad { w: W as u16, h: H as u16, tap_h: H as u16, dots, lines: vec![] });
             }
         } else if self.phase == Phase::Keep && in_face {
             v.secs = self.left.max(0.0).ceil() as u32;
@@ -478,10 +777,22 @@ impl Game for Rps {
     }
 
     fn bot_act(&mut self, id: u32) {
+        let Some(i) = self.find(id) else { return };
+        if self.phase == Phase::Bounce {
+            let roll = self.rng.f();
+            if roll < 0.002 {
+                let n = if self.fighters[i].lives == 0 { HAUNT } else { SWITCH + self.rng.below(3) as u32 };
+                self.act(id, &Action::Choose(n));
+            }
+            return;
+        }
         if self.rng.f() > 0.03 {
             return;
         }
-        let Some(i) = self.find(id) else { return };
+        if self.phase == Phase::Pick && self.fighters[i].power.is_none() && self.fighters[i].lives > 0 {
+            let power = self.fighters[i].offer[self.rng.below(2)];
+            self.act(id, &Action::Choose(POWER + power as u32));
+        }
         let f = &self.fighters[i];
         match self.phase {
             Phase::Pick if f.lives > 0 => {

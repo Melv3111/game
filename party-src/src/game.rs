@@ -19,6 +19,8 @@ pub enum Fx {
     /// Someone leaves the rocket.
     Chute { x: f32, y: f32, name: String },
     Tick,
+    Dash { from: (f32, f32), to: (f32, f32) },
+    Burst { x: f32, y: f32 },
     Drumroll,
     Clash,
     Fanfare,
@@ -65,7 +67,7 @@ pub const GAMES: [Info; 5] = [
         tagline: "Bet your points, then bail before it blows",
         how: &[
             "Everyone's on the same rocket. Bet some of your points before each launch.",
-            "The multiplier climbs on the big screen. Tap BAIL to jump off and win your bet times that number.",
+            "The multiplier climbs on the big screen. Tap Bail to jump off and win your bet times that number.",
             "If it blows up while you're still on, you lose the bet.",
             "Most points after the last round wins.",
         ],
@@ -89,16 +91,25 @@ pub const GAMES: [Info; 5] = [
             "You get two pieces. Pick a hand for each and tap where it starts.",
             "Pieces bounce around the big screen. Rock beats scissors, scissors beats paper, paper beats rock.",
             "A beaten piece is gone. Lose both and you're out.",
+            "Each round, put one power on a piece: Shield, Turbo, Giant, Ghost, Bomb or Joker.",
+            "While pieces move, you can switch your hand once. Watch the big screen and time it.",
+            "Touch a drop in the arena to get a shield, freeze everyone else, or swap hands.",
+            "From round 2, each round has a twist: Reverse, Frenzy, Big heads or Pillars.",
+            "Most knockouts wears the crown. Take it down and your next pieces start shielded.",
+            "Out? Haunt the arena and change a random piece's hand once a round.",
+            "Team battle: teammates can't hurt each other. Last team standing wins.",
             "Only a few players can go out each round, and the arena shrinks.",
             "The last two duel face to face.",
         ],
     },
     Info {
         kind: Kind::Marble, slug: "marble", name: "Marble Drop", prize: "₱100", rounds: 5,
-        tagline: "Drop your marble, sabotage everyone else",
+        tagline: "Drop your marble, trap everyone else",
         how: &[
             "Pick a color. Each round, secretly tap where your marble starts at the top.",
-            "Then place one bumper anywhere to mess with others. Bumpers appear one at a time.",
+            "Then place one trap: a bumper, a launcher or a black hole. They appear one at a time.",
+            "While marbles fall, hit Kick once to shoot yours downward.",
+            "Grab stars for 5 points. The gate you finish through adds or takes points.",
             "Marbles fall past pegs and spinners. Finish earlier, get more points.",
             "The last round is worth double.",
         ],
@@ -108,10 +119,13 @@ pub const GAMES: [Info; 5] = [
         tagline: "Build a monster and watch it fight",
         how: &[
             "Make a monster: color, body and name. Chunky beats Spiky, Spiky beats Speedy, Speedy beats Chunky.",
-            "Each round, choose 1 of 3 upgrades. Monsters fight on their own on the big screen.",
+            "Each round, pick 1 of 3 upgrades, or rest. Wounds carry over, so resting matters. Some pairs make a combo.",
+            "Pick a battle plan: brawl, berserk, turtle, vulture or hunter.",
+            "Your monster fights on its own, but you fire its special once per round. Timing wins.",
+            "A ring of fire closes in. Coins from surviving and knockouts buy new upgrade choices.",
             "Knocked out? Back a survivor, then feed them a snack or throw a banana peel at a rival.",
-            "The last two become giants. Each secretly picks a move: Smash beats Grab, Grab beats Block, Block beats Smash.",
-            "Three hits wins.",
+            "The last two become giants. Smash beats Grab, Grab beats Block, Block beats Smash. One Super each beats all three.",
+            "Four hits wins.",
         ],
     },
 ];
@@ -121,5 +135,5 @@ pub fn info(kind: Kind) -> &'static Info {
 }
 
 pub fn choice(label: impl Into<String>, desc: impl Into<String>, action: Action, on: bool) -> Choice {
-    Choice { label: label.into(), desc: desc.into(), action, on }
+    Choice { label: label.into(), desc: desc.into(), action, on, group: String::new() }
 }

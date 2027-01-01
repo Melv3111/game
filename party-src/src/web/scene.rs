@@ -54,6 +54,12 @@ pub struct Scene {
     cam: f64,
     qr: (String, Vec<bool>, usize),
     seed: u64,
+    /// Seconds left on the title card.
+    intro: f64,
+    /// Recent positions, for motion trails.
+    trails: std::collections::HashMap<u32, Vec<(f64, f64)>>,
+    dashes: Vec<((f64, f64), (f64, f64), f64)>,
+    waves: Vec<(f64, f64, f64)>,
 }
 
 impl Scene {
@@ -71,6 +77,10 @@ impl Scene {
             cam: 0.0,
             qr: (String::new(), vec![], 0),
             seed: 77,
+            intro: 0.0,
+            trails: Default::default(),
+            dashes: vec![],
+            waves: vec![],
         }
     }
 
@@ -83,6 +93,28 @@ impl Scene {
         self.callout = None;
         self.shake = 0.0;
         self.cam = 0.0;
+        self.intro = 0.0;
+        self.trails.clear();
+        self.dashes.clear();
+        self.waves.clear();
+    }
+
+    pub fn open_title(&mut self) {
+        self.intro = 2.2;
+    }
+
+    /// Remember where something is and draw a fading tail behind it.
+    fn trail(&mut self, p: &P, key: u32, x: f64, y: f64, r: f64, color: &str) {
+        let t = self.trails.entry(key).or_default();
+        t.push((x, y));
+        if t.len() > 12 {
+            t.remove(0);
+        }
+        for (i, &(tx, ty)) in t.iter().enumerate() {
+            p.alpha(i as f64 / 30.0);
+            p.circle(tx, ty, r * (0.3 + i as f64 / 18.0), color);
+        }
+        p.alpha(1.0);
     }
 
     fn rand(&mut self) -> f64 {
@@ -165,6 +197,16 @@ impl Scene {
             }
             Fx::Clash => self.shake = 18.0,
             Fx::Fanfare => self.confetti(),
+            Fx::Dash { from, to } => {
+                self.dashes.push((self.place(game, from.0, from.1), self.place(game, to.0, to.1), 0.0));
+                self.shake = 14.0;
+            }
+            Fx::Burst { x, y } => {
+                let (x, y) = self.place(game, *x, *y);
+                self.waves.push((x, y, 0.0));
+                self.burst(x, y, 26, 420.0, 9.0, &["#ffffff", "#ffd23f", "#8fe3ff"]);
+                self.shake = self.shake.max(8.0);
+            }
             Fx::Tick | Fx::Drumroll => {}
         }
     }
@@ -198,13 +240,63 @@ impl Scene {
             Some(Any::Marble(g)) => self.marbles(&p, g, dt),
             Some(Any::Monster(g)) => self.monsters(&p, g),
         }
+        if host.game.is_some() {
+            p.vignette(W, H, if art::dark() { 0.45 } else { 0.18 });
+        }
         self.effects(&p, dt);
+        if self.intro > 0.0 {
+            self.intro -= dt;
+            self.title_card(&p, host);
+        }
         p.restore();
-        let dark = matches!(host.game, Some(Any::Rocket(_) | Any::Marble(_) | Any::Monster(_)));
+        let dark = art::dark() || matches!(host.game, Some(Any::Rocket(_) | Any::Marble(_) | Any::Monster(_)));
         p.text_align("made by Mel", W - 24.0, 30.0, 26.0, if dark { "#ffffffb0" } else { "#17161c99" }, "right");
     }
 
+    /// The game's name slams in when it starts.
+    fn title_card(&self, p: &P, host: &Host) {
+        let g = info(host.setup.kind);
+        let gone = (2.2 - self.intro).max(0.0);
+        let fade = (self.intro / 0.4).min(1.0);
+        let slam = 1.0 + (1.0 - (gone / 0.25).min(1.0)) * 1.6;
+        p.alpha(0.86 * fade);
+        p.rect(0.0, 0.0, W, H, "#0b0914");
+        p.alpha(fade);
+        let sweep = (gone / 0.6).min(1.0);
+        p.rect(0.0, 650.0, W * sweep, 8.0, "#ffd23f");
+        p.rect(W * (1.0 - sweep), 420.0, W * sweep, 8.0, "#ffd23f");
+        p.save();
+        p.translate(W / 2.0, 535.0);
+        p.scale(slam, slam);
+        p.glow("#ffd23f", 40.0);
+        p.text(g.name, 0.0, 0.0, 150.0, "#ffffff");
+        p.glow("#000000", 0.0);
+        p.restore();
+        let trial = if host.setup.trial { "Trial round" } else { g.tagline };
+        p.text(trial, W / 2.0, 720.0, 46.0, "#ffd23f");
+        p.text(&format!("Prize {}", g.prize), W / 2.0, 800.0, 36.0, "#ffffffaa");
+        p.alpha(1.0);
+    }
+
     fn effects(&mut self, p: &P, dt: f64) {
+        for (from, to, age) in &mut self.dashes {
+            *age += dt;
+            p.alpha(1.0 - *age / 0.45);
+            p.glow("#8fe3ff", 30.0);
+            p.line(from.0, from.1, to.0, to.1, "#8fe3ff", 26.0);
+            p.line(from.0, from.1, to.0, to.1, "#ffffff", 8.0);
+            p.glow("#000000", 0.0);
+        }
+        p.alpha(1.0);
+        self.dashes.retain(|d| d.2 < 0.45);
+        for w in &mut self.waves {
+            w.2 += dt;
+            p.alpha(1.0 - w.2 / 0.5);
+            p.ring(w.0, w.1, 20.0 + w.2 * 560.0, "#ffffff", 12.0 * (1.0 - w.2 / 0.5) + 2.0);
+        }
+        p.alpha(1.0);
+        self.waves.retain(|w| w.2 < 0.5);
+
         for (from, to, age) in &mut self.fires {
             *age += dt;
             let k = (*age / 0.35).min(1.0);
@@ -296,28 +388,40 @@ impl Scene {
     }
 
     fn lobby(&mut self, p: &P, host: &Host) {
-        p.rect(0.0, 0.0, W, H, PAPER);
+        let night = art::dark();
+        let (ink, soft) = (art::tone("#f4f2ff", INK), art::tone("#a9a4c2", "#5d5a66"));
+        if night {
+            p.gradient(0.0, 0.0, W, H, &[(0.0, "#0d0b18"), (1.0, "#1d1636")]);
+            for i in 0..140 {
+                let twinkle = 0.35 + 0.35 * (self.t * 1.5 + i as f64).sin();
+                p.alpha(twinkle);
+                p.circle(((i * 733) % 1920) as f64, ((i * 389) % 1080) as f64, 1.5 + (i % 3) as f64 * 0.6, "#ffffff");
+            }
+            p.alpha(1.0);
+        } else {
+            p.rect(0.0, 0.0, W, H, PAPER);
+        }
         let g = info(host.setup.kind);
-        p.text_align("m's games", 80.0, 90.0, 76.0, INK, "left");
-        p.text_align(&format!("{}  ·  prize {}", g.name, g.prize), 80.0, 170.0, 34.0, "#5d5a66", "left");
+        p.text_align("m's games", 80.0, 90.0, 76.0, ink, "left");
+        p.text_align(&format!("{}  ·  prize {}", g.name, g.prize), 80.0, 170.0, 34.0, soft, "left");
 
-        p.text_align("1. Scan the square, or go to", 80.0, 280.0, 38.0, "#5d5a66", "left");
+        p.text_align("1. Scan the square, or go to", 80.0, 280.0, 38.0, soft, "left");
         let address = site();
-        p.text_align(&address, 80.0, 345.0, if address.len() > 34 { 48.0 } else { 60.0 }, INK, "left");
-        p.text_align("2. Type your name and this code", 80.0, 440.0, 38.0, "#5d5a66", "left");
+        p.text_align(&address, 80.0, 345.0, if address.len() > 34 { 48.0 } else { 60.0 }, ink, "left");
+        p.text_align("2. Type your name and this code", 80.0, 440.0, 38.0, soft, "left");
         if host.open {
             for (i, d) in host.code.chars().enumerate() {
                 let x = 80.0 + i as f64 * 200.0;
-                p.round_rect(x, 488.0, 176.0, 220.0, 24.0, INK);
+                p.round_rect(x, 488.0, 176.0, 220.0, 24.0, art::tone("#262040", INK));
                 p.text(&d.to_string(), x + 88.0, 604.0, 160.0, "#ffd23f");
             }
             self.qr(p, &join_url(&host.code), 1390.0, 150.0, 420.0);
         } else {
-            p.text_align("Creating the room…", 80.0, 590.0, 60.0, INK, "left");
+            p.text_align("Creating the room…", 80.0, 590.0, 60.0, ink, "left");
         }
 
         let players = &host.lobby.players;
-        p.text_align(&format!("{} in", players.len()), 80.0, 782.0, 44.0, INK, "left");
+        p.text_align(&format!("{} in", players.len()), 80.0, 782.0, 44.0, ink, "left");
         let cols = 10;
         for (i, pl) in players.iter().enumerate().take(40) {
             let rows = players.len().div_ceil(cols);
@@ -369,6 +473,20 @@ impl Scene {
             let y = (((i * 389) % 1080) as f64 + self.t * speed * depth / 3.0) % H;
             let stretch = if flying { speed * depth / 220.0 } else { 0.0 };
             p.line(x, y, x, y + stretch + 0.1, "#ffffffaa", depth * 1.4);
+        }
+        // Planets slide past the higher you climb.
+        for (i, (x, start, r, color)) in [(320.0, -200.0, 90.0, "#c76b4a"), (1560.0, -760.0, 140.0, "#5b7fd1"), (700.0, -1500.0, 60.0, "#d9c26a")].into_iter().enumerate() {
+            let y = start + height * 2600.0 + 40.0;
+            if y > -200.0 && y < H + 200.0 {
+                p.circle(x, y, r, color);
+                p.circle(x - r * 0.3, y - r * 0.25, r * 0.22, "#ffffff2a");
+                if i == 1 {
+                    p.stroke("#e9e0c899", 10.0);
+                    p.g.begin_path();
+                    let _ = p.g.ellipse(x, y, r * 1.7, r * 0.4, -0.3, 0.0, TAU);
+                    p.g.stroke();
+                }
+            }
         }
         let ground = 960.0 + height * 2000.0;
         if ground < H {
@@ -428,15 +546,28 @@ impl Scene {
 
     fn traffic(&mut self, p: &P, g: &Traffic) {
         use traffic::Phase;
-        p.rect(0.0, 0.0, W, H, "#bfe3a4");
+        p.rect(0.0, 0.0, W, H, art::tone("#141a2e", "#bfe3a4"));
+        if art::dark() {
+            // City blocks with a few lit windows.
+            for i in 0..22 {
+                let x = i as f64 * 90.0;
+                let tall = 40.0 + ((i * 47) % 70) as f64;
+                p.rect(x, 140.0 - tall, 76.0, tall, "#232b47");
+                for k in 0..6 {
+                    if (i * 7 + k * 3) % 4 != 0 {
+                        p.rect(x + 10.0 + (k % 3) as f64 * 22.0, 148.0 - tall + (k / 3) as f64 * 18.0, 10.0, 9.0, "#ffd23f88");
+                    }
+                }
+            }
+        }
         // Scenery.
-        for i in 0..26 {
+        for i in 0..if art::dark() { 0 } else { 26 } {
             let x = ((i * 197) % 1900) as f64 + 10.0;
             let y = if i % 2 == 0 { 118.0 } else { 1058.0 };
             p.circle(x, y, 20.0, "#5a9e4b");
             p.circle(x - 6.0, y - 6.0, 10.0, "#72b662");
         }
-        self.header(p, "Traffic Jam", "", INK);
+        self.header(p, "Traffic Jam", "", art::tone("#ffffff", INK));
         if g.phase == Phase::Over {
             let mut order: Vec<usize> = (0..g.teams.len()).collect();
             order.sort_by(|&a, &b| g.teams[b].pos.total_cmp(&g.teams[a].pos));
@@ -445,7 +576,7 @@ impl Scene {
                 Some(w) => format!("{} team wins", TEAM_NAMES[w]),
                 None => "Trial over".into(),
             };
-            self.podium(p, &title, &list, INK);
+            self.podium(p, &title, &list, art::tone("#ffffff", INK));
             if let Some(m) = g.mvp() {
                 p.label(&format!("MVP: {}", m.name), W / 2.0, 260.0, 52.0, "#ffffff", INK);
             }
@@ -474,7 +605,21 @@ impl Scene {
             let pos = if g.phase == Phase::Reveal { team.before as f64 + (team.pos - team.before) as f64 * ease } else { team.pos as f64 };
             let x = start + 60.0 + (end - start - 60.0) * (pos / TRACK as f64).min(1.0);
             let bounce = if g.phase == Phase::Reveal && ease < 1.0 { (self.t * 30.0).sin() * 3.0 } else { 0.0 };
-            art::car(p, x, y + lane / 2.0 + bounce, (lane / 70.0).min(1.7), color);
+            let cy = y + lane / 2.0 + bounce;
+            if art::dark() {
+                let k = (lane / 70.0).min(1.7);
+                p.poly(&[(x + 36.0 * k, cy - 12.0 * k), (x + 190.0 * k, cy - 34.0 * k), (x + 190.0 * k, cy + 34.0 * k), (x + 36.0 * k, cy + 12.0 * k)], "#fff3b01c");
+                p.glow(color, 26.0);
+            }
+            if g.phase == Phase::Reveal && ease < 1.0 {
+                for i in 1..6 {
+                    p.alpha(0.3 - i as f64 * 0.05);
+                    p.circle(x - 40.0 - i as f64 * 24.0, cy, 8.0 + i as f64 * 2.0, "#cccccc");
+                }
+                p.alpha(1.0);
+            }
+            art::car(p, x, cy, (lane / 70.0).min(1.7), color);
+            p.glow("#000000", 0.0);
             // Still holding their roadblock.
             if team.roadblock {
                 p.text("🚧", 408.0, y + lane / 2.0, 30.0, INK);
@@ -522,51 +667,115 @@ impl Scene {
 
     fn rps(&mut self, p: &P, g: &Rps) {
         use rps::Phase;
-        p.rect(0.0, 0.0, W, H, PAPER);
+        let night = art::dark();
+        let ink = art::tone("#f4f2ff", INK);
+        let card = art::tone("#221d38", "#ffffff");
+        p.rect(0.0, 0.0, W, H, art::tone("#100e1c", PAPER));
         for x in (0..=1920).step_by(48) {
-            p.line(x as f64, 0.0, x as f64, H, "#17161c10", 2.0);
+            p.line(x as f64, 0.0, x as f64, H, art::tone("#8f7bff1c", "#17161c10"), 2.0);
         }
         for y in (0..=1080).step_by(48) {
-            p.line(0.0, y as f64, W, y as f64, "#17161c10", 2.0);
+            p.line(0.0, y as f64, W, y as f64, art::tone("#8f7bff1c", "#17161c10"), 2.0);
         }
         match g.phase {
             Phase::Pick => {
-                p.text("Pick your hands and starting spots", W / 2.0, 130.0, 54.0, INK);
-                p.text(&format!("{}", g.left.max(0.0).ceil()), W / 2.0, 990.0, 120.0, INK);
+                p.text("Pick your hands, spots and a power", W / 2.0, 130.0, 54.0, ink);
+                if g.event > 0 {
+                    let (name, what) = rps::EVENTS[g.event as usize];
+                    p.label(&format!("This round: {name}"), W / 2.0, 850.0, 60.0, "#ffd23f", INK);
+                    p.text(what, W / 2.0, 910.0, 30.0, ink);
+                }
+                p.text(&format!("{}", g.left.max(0.0).ceil()), W / 2.0, 990.0, 120.0, ink);
                 let alive: Vec<&rps::Fighter> = g.fighters.iter().filter(|f| f.lives > 0).collect();
                 for (i, f) in alive.iter().enumerate().take(40) {
                     let (x, y) = (260.0 + (i % 5) as f64 * 350.0, 260.0 + (i / 5) as f64 * 96.0);
                     let ready = (0..f.lives as usize).all(|k| f.picks[k].is_some());
-                    p.round_rect(x - 150.0, y - 36.0, 300.0, 72.0, 18.0, if ready { "#46a758" } else { "#ffffff" });
-                    p.text(&format!("{} {}", f.name, "●".repeat(f.lives as usize)), x, y, 32.0, if ready { "#ffffff" } else { INK });
+                    p.round_rect(x - 150.0, y - 36.0, 300.0, 72.0, 18.0, if ready { "#46a758" } else { card });
+                    if g.teams {
+                        p.round_rect(x - 150.0, y - 36.0, 18.0, 72.0, 8.0, traffic::team_color(f.team));
+                    }
+                    p.text(&format!("{} {}", f.name, "●".repeat(f.lives as usize)), x, y, 32.0, if ready { "#ffffff" } else { ink });
                 }
             }
             Phase::Bounce | Phase::Pause => {
-                let age = if g.phase == Phase::Bounce { g.age } else { 25.0 };
-                let zone = rps::shrink(age) as f64;
+                let zone = g.zone as f64;
                 if zone > 0.0 {
                     let (l, t) = (W * zone, H * zone);
                     p.rect(0.0, 0.0, W, t, "#c8372d1f");
                     p.rect(0.0, H - t, W, t, "#c8372d1f");
                     p.rect(0.0, t, l, H - 2.0 * t, "#c8372d1f");
                     p.rect(W - l, t, l, H - 2.0 * t, "#c8372d1f");
-                    p.stroke("#c8372d", 5.0);
+                    if night {
+                        p.glow("#ff4b3e", 24.0);
+                    }
+                    p.stroke("#ff4b3e", 5.0);
                     p.g.stroke_rect(l, t, W - 2.0 * l, H - 2.0 * t);
+                    p.glow("#000000", 0.0);
                 }
-                let live = g.pieces.iter().filter(|q| !q.dead).count();
-                let r = rps::radius(live) as f64;
-                for q in g.pieces.iter().filter(|q| !q.dead) {
+                if g.event == 4 {
+                    for &(x, y, pr) in &rps::PILLARS {
+                        let (x, y, pr) = (x as f64, y as f64, pr as f64);
+                        p.circle(x, y + 12.0, pr, "#00000055");
+                        p.circle(x, y, pr, art::tone("#3a3357", "#b9b4c9"));
+                        p.ring(x, y, pr * 0.7, art::tone("#8f7bff88", "#ffffff"), 8.0);
+                    }
+                }
+                for &(x, y, kind) in &g.pickups {
+                    let (x, y) = (x as f64, y as f64);
+                    let color = ["#3ed6ff", "#b8e8ff", "#ffb02e"][kind as usize];
+                    let beat = 30.0 + (self.t * 6.0).sin() * 4.0;
+                    p.glow(color, 30.0);
+                    p.circle(x, y, beat, color);
+                    p.glow("#000000", 0.0);
+                    p.text(["S", "F", "?"][kind as usize], x, y, 36.0, INK);
+                    p.label(rps::PICKUPS[kind as usize], x, y + 48.0, 22.0, "#ffffff", INK);
+                }
+                let crowned = g.crowned();
+                for (n, q) in g.pieces.iter().filter(|q| !q.dead).enumerate() {
                     let (x, y) = (q.x as f64, q.y as f64);
-                    let color = COLORS[q.owner as usize % 8];
+                    let team = g.fighters.iter().find(|f| f.id == q.owner).map_or(0, |f| f.team);
+                    let color = if g.teams { traffic::team_color(team) } else { COLORS[q.owner as usize % 8] };
+                    let r = g.piece_radius(q) as f64;
+                    self.trail(p, q.owner * 100 + n as u32 % 2, x, y, r * if q.turbo { 1.1 } else { 0.8 }, if q.turbo { "#ffb02e" } else { color });
+                    let ghostly = q.ghost && g.phase == Phase::Bounce && g.age < 8.0;
+                    p.alpha(if ghostly { 0.4 } else { 1.0 });
                     p.circle(x, y + 4.0, r * 1.15, "rgba(0,0,0,.14)");
-                    p.circle(x, y, r * 1.15, "#ffffff");
-                    p.ring(x, y, r * 1.15, color, 5.0);
+                    if night {
+                        p.glow(color, 22.0);
+                    }
+                    p.circle(x, y, r * 1.15, if q.frozen > 0.0 { "#bfeaff" } else { "#ffffff" });
+                    p.glow("#000000", 0.0);
+                    p.ring(x, y, r * 1.15, color, if g.teams { 9.0 } else { 5.0 });
                     p.text(HANDS[q.hand as usize], x, y + 2.0, r * 1.35, INK);
-                    p.label(g.name(q.owner), x, y + r + 20.0, 22.0, INK, "#ffffff");
+                    if q.shield {
+                        p.ring(x, y, r * 1.5 + (self.t * 5.0).sin() * 2.0, "#3ed6ff", 5.0);
+                    }
+                    if q.joker {
+                        for (k, c) in ["#ff5a4f", "#ffd23f", "#6ee06e", "#3ed6ff", "#c59bff"].iter().enumerate() {
+                            let a = self.t * 3.0 + k as f64 * TAU / 5.0;
+                            p.circle(x + a.cos() * r * 1.45, y + a.sin() * r * 1.45, 5.0, c);
+                        }
+                    }
+                    if q.bomb {
+                        p.circle(x + r, y - r, 11.0, "#1b1b1f");
+                        p.circle(x + r + 7.0, y - r - 9.0, 4.0 + (self.t * 20.0).sin().abs() * 3.0, "#ffb02e");
+                    }
+                    if crowned == Some(q.owner) {
+                        let top = y - r * 1.25;
+                        p.poly(&[(x - 20.0, top), (x - 22.0, top - 24.0), (x - 9.0, top - 12.0), (x, top - 30.0), (x + 9.0, top - 12.0), (x + 22.0, top - 24.0), (x + 20.0, top)], "#ffd23f");
+                    }
+                    p.label(g.name(q.owner), x, y + r + 20.0, 22.0, ink, art::tone("#100e1c", "#ffffff"));
+                    p.alpha(1.0);
                 }
-                p.text_align(&format!("Round {} · {} left", g.round, g.alive()), 30.0, 46.0, 38.0, INK, "left");
+                if g.phase == Phase::Bounce && g.grabbed.1 > 0.0 {
+                    p.label(&g.grabbed.0, W / 2.0, H - 60.0, 40.0, "#3ed6ff", INK);
+                }
+                if g.event > 0 {
+                    p.label(rps::EVENTS[g.event as usize].0, W / 2.0, 46.0, 44.0, "#ffd23f", INK);
+                }
+                p.text_align(&format!("Round {} · {} left", g.round, g.alive()), 30.0, 46.0, 38.0, ink, "left");
                 if g.phase == Phase::Bounce {
-                    p.text_align(&format!("{}", g.left.max(0.0).ceil()), W - 40.0, 90.0, 44.0, INK, "right");
+                    p.text_align(&format!("{}", g.left.max(0.0).ceil()), W - 40.0, 90.0, 44.0, ink, "right");
                 }
             }
             Phase::Duel | Phase::Keep | Phase::Reveal => {
@@ -583,7 +792,7 @@ impl Scene {
                     let dir = if side == 0 { 1.0 } else { -1.0 };
                     let x = if side == 0 { 470.0 } else { 1450.0 };
                     let color = COLORS[f.id as usize % 8];
-                    p.round_rect(x - 330.0, 230.0, 660.0, 620.0, 40.0, "#ffffff");
+                    p.round_rect(x - 330.0, 230.0, 660.0, 620.0, 40.0, card);
                     p.round_rect(x - 330.0, 230.0, 660.0, 130.0, 40.0, color);
                     p.label(&f.name, x, 296.0, 70.0, "#ffffff", INK);
                     let hand = match g.phase {
@@ -600,15 +809,16 @@ impl Scene {
                     Phase::Duel => format!("{}  {secs}", if g.two_hands { "Throw two" } else { "Choose" }),
                     Phase::Keep => format!("Keep one  {secs}"),
                     _ if shaking => ["Rock…", "Paper…", "Scissors…"][((g.age / 0.6) as usize).min(2)].into(),
-                    _ if pair[0].pick == pair[1].pick => "Tie! Again".into(),
+                    _ if pair[0].pick == pair[1].pick => "Tie, go again".into(),
                     _ => "💥".into(),
                 };
-                p.label(&word, W / 2.0, 950.0, 90.0, INK, "#ffffff");
+                p.label(&word, W / 2.0, 950.0, 90.0, ink, art::tone("#100e1c", "#ffffff"));
             }
             Phase::Over => {
                 let list: Vec<(String, String)> = g.standings().iter().map(|f| (f.name.clone(), String::new())).collect();
-                let title = if g.face.len() == 1 { format!("{} wins", g.name(g.face[0])) } else { "Trial over".into() };
-                self.podium(p, &title, &list, INK);
+                let team = g.face.first().and_then(|&id| g.fighters.iter().find(|f| f.id == id)).map(|f| f.team);
+                let title = if let (Some(t), true) = (team, g.teams && g.one_team() && g.rounds > 1) { format!("{} team wins", TEAM_NAMES[t]) } else if g.face.len() == 1 { format!("{} wins", g.name(g.face[0])) } else { "Trial over".into() };
+                self.podium(p, &title, &list, ink);
             }
         }
     }
@@ -642,6 +852,11 @@ impl Scene {
             p.circle(x as f64, y as f64, marble::PEG_R as f64, "#9fd8d3");
             p.circle(x as f64 - 3.0, y as f64 - 3.0, 4.0, "#ffffff");
         }
+        for &(x1, y1, x2, y2) in &g.ledges {
+            p.line(x1 as f64, y1 as f64 + 6.0, x2 as f64, y2 as f64 + 6.0, "#00000055", 16.0);
+            p.line(x1 as f64, y1 as f64, x2 as f64, y2 as f64, "#8fb8c4", 14.0);
+            p.line(x1 as f64, y1 as f64 - 3.0, x2 as f64, y2 as f64 - 3.0, "#e4f6f8", 3.0);
+        }
         for sp in &g.spinners {
             let (sin, cos) = (g.clock * sp.speed).sin_cos();
             let (dx, dy) = (cos as f64 * sp.len as f64, sin as f64 * sp.len as f64);
@@ -650,17 +865,61 @@ impl Scene {
             p.line(x - dx, y - dy, x + dx, y + dy, "#fff3b0", 5.0);
             p.circle(x, y, 16.0, "#c98a00");
         }
-        for (i, &(x, y, owner)) in g.bumpers.iter().enumerate() {
+        for (i, &(x, y, owner, kind)) in g.bumpers.iter().enumerate() {
             let fresh = g.phase == Phase::Reveal && i + 1 == g.bumpers.len();
             let pulse = 1.0 + 0.05 * (self.t * 5.0 + i as f64).sin() + if fresh { 0.35 } else { 0.0 };
             let (x, y) = (x as f64, y as f64);
             let r = marble::BUMPER_R as f64 * pulse;
             let color = g.marbles.get(owner).map_or("#f76b15", |m| COLORS[m.color as usize]);
-            p.circle(x, y, r + 8.0, "#ffffff33");
-            p.circle(x, y, r, color);
-            p.ring(x, y, r * 0.62, "#ffffffcc", 6.0);
+            match kind {
+                0 => {
+                    p.glow(color, 24.0);
+                    p.circle(x, y, r, color);
+                    p.glow("#000000", 0.0);
+                    p.ring(x, y, r * 0.62, "#ffffffcc", 6.0);
+                }
+                1 => {
+                    p.circle(x, y, r, "#1e5f34");
+                    p.ring(x, y, r, color, 6.0);
+                    let lift = (self.t * 8.0).sin() * 5.0;
+                    p.poly(&[(x, y - r * 0.8 + lift), (x + r * 0.6, y + r * 0.1 + lift), (x - r * 0.6, y + r * 0.1 + lift)], "#8dffb0");
+                }
+                _ => {
+                    let reach = marble::HOLE_REACH as f64;
+                    for k in 0..3 {
+                        let q = 1.0 - (self.t * 0.8 + k as f64 / 3.0) % 1.0;
+                        p.alpha(0.5 * (1.0 - q));
+                        p.ring(x, y, reach * q, "#c59bff", 4.0);
+                    }
+                    p.alpha(1.0);
+                    p.circle(x, y, r * 0.9, "#05020c");
+                    p.ring(x, y, r * 0.9, color, 6.0);
+                }
+            }
             if let Some(m) = g.marbles.get(owner) {
-                p.label(&m.name, x, y, 22.0, "#ffffff", INK);
+                p.label(&m.name, x, y + r + 14.0, 22.0, "#ffffff", INK);
+            }
+        }
+        for (i, &(x, y)) in g.stars.iter().enumerate() {
+            p.glow("#ffd23f", 30.0);
+            p.text("★", x as f64, y as f64, 62.0 + (self.t * 4.0 + i as f64).sin() * 6.0, "#ffd23f");
+            p.glow("#000000", 0.0);
+        }
+        // Finish gates: which one you fall through matters.
+        for (k, gate) in g.gates.iter().enumerate() {
+            let w = marble::W as f64 / 5.0;
+            let x = k as f64 * w;
+            let color = if *gate < 0 { "#e5484d" } else if *gate >= 10 { "#ffd23f" } else if *gate > 0 { "#46a758" } else { "#6b7f86" };
+            p.round_rect(x + 8.0, marble::FINISH as f64 - 52.0, w - 16.0, 46.0, 12.0, color);
+            p.label(&format!("{gate:+}"), x + w / 2.0, marble::FINISH as f64 - 28.0, 38.0, "#ffffff", INK);
+        }
+        // Starts are public once traps go down.
+        if matches!(g.phase, Phase::Bumper | Phase::Reveal) {
+            for m in &g.marbles {
+                if let Some(x) = m.start {
+                    art::marble(p, x as f64, 200.0, marble::MARBLE_R as f64, COLORS[m.color as usize]);
+                    p.label(&m.name, x as f64, 166.0, 20.0, "#ffffff", INK);
+                }
             }
         }
         for i in 0..32 {
@@ -674,6 +933,7 @@ impl Scene {
                     continue;
                 }
                 let (x, y) = (m.x as f64, m.y as f64);
+                self.trail(p, m.id, x, y, marble::MARBLE_R as f64, COLORS[m.color as usize]);
                 art::marble(p, x, y, marble::MARBLE_R as f64, COLORS[m.color as usize]);
                 let size = if rank < 3 { 30.0 } else { 21.0 };
                 p.label(&m.name, x, y - 34.0, size, "#ffffff", INK);
@@ -707,8 +967,8 @@ impl Scene {
         match g.phase {
             Phase::Color => p.label(&format!("Choose your marble  {secs}"), center, 400.0, 64.0, "#ffffff", INK),
             Phase::Aim => p.label(&format!("Secretly pick your start  {secs}"), center, 90.0, 56.0, "#ffffff", INK),
-            Phase::Bumper => p.label(&format!("Place your bumper  {secs}"), center, 90.0, 56.0, "#ffffff", INK),
-            Phase::Reveal => p.label("Here come the bumpers", center, 90.0, 56.0, "#ffd23f", INK),
+            Phase::Bumper => p.label(&format!("Set your trap  {secs}"), center, 90.0, 56.0, "#ffffff", INK),
+            Phase::Reveal => p.label("Here come the traps", center, 90.0, 56.0, "#ffd23f", INK),
             Phase::Drop if g.slow < 1.0 => p.label("SLOW MOTION", center, 90.0, 56.0, "#ffd23f", INK),
             Phase::Results => {
                 p.round_rect(center - 360.0, 160.0, 720.0, 120.0, 30.0, "#000000cc");
@@ -726,7 +986,16 @@ impl Scene {
     }
 
     fn arena(&self, p: &P) {
-        p.gradient(0.0, 0.0, W, H, &[(0.0, "#2a2140"), (0.13, "#5b3f63"), (0.14, "#e0a06a"), (1.0, "#c9804b")]);
+        if art::dark() {
+            p.gradient(0.0, 0.0, W, H, &[(0.0, "#0a0814"), (0.13, "#261a3d"), (0.14, "#3a2748"), (1.0, "#1c1329")]);
+            // Floodlights.
+            for x in [260.0, 960.0, 1660.0] {
+                let sway = (self.t * 0.5 + x).sin() * 120.0;
+                p.poly(&[(x - 20.0, 0.0), (x + 20.0, 0.0), (x + sway + 260.0, H), (x + sway - 260.0, H)], "#fff2c20d");
+            }
+        } else {
+            p.gradient(0.0, 0.0, W, H, &[(0.0, "#2a2140"), (0.13, "#5b3f63"), (0.14, "#e0a06a"), (1.0, "#c9804b")]);
+        }
         // A crowd that bounces.
         for i in 0..96 {
             let x = i as f64 * 20.5;
@@ -795,10 +1064,29 @@ impl Scene {
                 }
                 if g.phase == Phase::Results && !g.out_this_round.is_empty() {
                     let names: Vec<&str> = g.out_this_round.iter().filter_map(|&id| g.monster(id)).map(|m| m.name.as_str()).collect();
-                    p.text(&format!("Knocked out: {}", names.join(", ")), W / 2.0, 1045.0, 30.0, INK);
+                    p.text(&format!("Knocked out: {}", names.join(", ")), W / 2.0, 1045.0, 30.0, art::tone("#ffffff", INK));
                 }
             }
             Phase::Fight => {
+                let (rx, ry) = g.ring();
+                let (cx, cy) = monster::center();
+                let (cx, cy, rx, ry) = (cx as f64, cy as f64, rx as f64, ry as f64);
+                if rx < 1100.0 {
+                    p.g.begin_path();
+                    p.g.rect(0.0, 158.0, W, H - 158.0);
+                    let _ = p.g.ellipse_with_anticlockwise(cx, cy, rx, ry, 0.0, 0.0, TAU, true);
+                    p.fill("#7a140055");
+                    p.g.fill();
+                    for i in 0..90 {
+                        let a = i as f64 * TAU / 90.0;
+                        let (x, y) = (cx + a.cos() * rx, cy + a.sin() * ry);
+                        if y > 165.0 && y < H + 20.0 && x > -20.0 && x < W + 20.0 {
+                            let flick = (self.t * 9.0 + i as f64 * 1.9).sin();
+                            p.circle(x, y, 13.0 + flick * 5.0, "#ff5a36cc");
+                            p.circle(x, y - 10.0 - flick * 6.0, 8.0, "#ffb02ecc");
+                        }
+                    }
+                }
                 // Fallen ones lie where they fell.
                 for m in g.monsters.iter().filter(|m| !m.alive && g.out_this_round.contains(&m.id)) {
                     p.alpha(0.6);
@@ -818,11 +1106,20 @@ impl Scene {
                             d(a).total_cmp(&d(b))
                         })
                         .map_or(1.0, |o| if o.x >= m.x { 1.0 } else { -1.0 });
+                    if (0..monster::COMBOS.len()).any(|n| m.combo(n)) {
+                        p.glow("#ffd23f", 30.0);
+                        p.ring(x, y + r * 0.9, r * 0.9, "#ffd23faa", 5.0);
+                        p.glow("#000000", 0.0);
+                    }
                     self.fighter(p, m, x, y, r, face, false);
+                    if m.charged {
+                        p.circle(x + r * 1.15, y - r * 1.65, 8.0 + (self.t * 6.0).sin(), "#8fe3ff");
+                    }
                     let hp = (m.hp / m.max_hp()).clamp(0.0, 1.0) as f64;
                     p.round_rect(x - r, y - r * 1.75, r * 2.0, 10.0, 5.0, "#00000088");
                     p.round_rect(x - r, y - r * 1.75, (r * 2.0 * hp).max(6.0), 10.0, 5.0, if hp > 0.5 { "#6ee06e" } else if hp > 0.25 { "#ffd23f" } else { "#ff5a4f" });
-                    p.label(&m.name, x, y + r * 1.4, 23.0, "#ffffff", INK);
+                    let plan = if m.stance > 0 { format!(" · {}", monster::STANCES[m.stance as usize].0) } else { String::new() };
+                    p.label(&format!("{}{plan}", m.name), x, y + r * 1.4, 22.0, "#ffffff", INK);
                 }
                 p.label(&format!("Round {} · {} left", g.round, g.alive()), W / 2.0, 60.0, 48.0, "#ffffff", INK);
                 if g.age < 1.5 {
@@ -869,7 +1166,12 @@ impl Scene {
             p.label(&m.name, cx, 360.0, 60.0, "#ffffff", INK);
             p.label(&m.owner, cx, 420.0, 30.0, "#ffffff", INK);
             for i in 0..monster::HITS_TO_WIN {
-                p.text(if i < s.score[side] { "💥" } else { "⚪" }, cx - 80.0 + i as f64 * 80.0, 960.0, 60.0, INK);
+                let x = cx - 120.0 + i as f64 * 80.0;
+                p.circle(x, 960.0, 28.0, if i < s.score[side] { "#ffd23f" } else { "#ffffff44" });
+                p.ring(x, 960.0, 28.0, INK, 5.0);
+            }
+            if !s.used_super[side] {
+                p.label("Super ready", cx, 900.0, 30.0, "#ffd23f", INK);
             }
             if let Some(mv) = s.moves[side] {
                 let icon = if revealed { MOVES[mv as usize].1 } else { "❓" };
@@ -886,7 +1188,7 @@ impl Scene {
             }
             _ => {
                 let word = match s.last {
-                    Some(side) => g.monster(s.pair[side]).map_or(String::new(), |m| format!("{} lands it!", m.name)),
+                    Some(side) => g.monster(s.pair[side]).map_or(String::new(), |m| format!("{} lands it", m.name)),
                     None => "CLASH!".into(),
                 };
                 p.label(&word, W / 2.0, 1040.0, 60.0, "#ffd23f", INK);

@@ -9,6 +9,20 @@ use web_sys::{CanvasRenderingContext2d as Ctx, HtmlCanvasElement};
 pub const INK: &str = "#17161c";
 pub const PAPER: &str = "#fbfaf7";
 
+thread_local! {
+    static DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+pub fn set_dark(on: bool) {
+    DARK.with(|d| d.set(on));
+}
+pub fn dark() -> bool {
+    DARK.with(|d| d.get())
+}
+/// Pick the dark or the light color for the big screen.
+pub fn tone(night: &'static str, day: &'static str) -> &'static str {
+    if dark() { night } else { day }
+}
+
 #[derive(Clone)]
 pub struct P {
     pub g: Ctx,
@@ -128,6 +142,19 @@ impl P {
         let _ = self.g.stroke_text(t, x, y);
         self.fill(color);
         let _ = self.g.fill_text(t, x, y);
+    }
+    /// Neon glow around whatever is drawn next. Pass 0 to switch it off.
+    pub fn glow(&self, color: &str, blur: f64) {
+        self.g.set_shadow_color(color);
+        self.g.set_shadow_blur(blur);
+    }
+    /// Darken the edges, so eyes go to the middle.
+    pub fn vignette(&self, w: f64, h: f64, strength: f64) {
+        let Ok(grad) = self.g.create_radial_gradient(w / 2.0, h / 2.0, h * 0.45, w / 2.0, h / 2.0, w * 0.66) else { return };
+        let _ = grad.add_color_stop(0.0, "rgba(0,0,0,0)");
+        let _ = grad.add_color_stop(1.0, &format!("rgba(0,0,0,{strength})"));
+        self.g.set_fill_style_canvas_gradient(&grad);
+        self.g.fill_rect(0.0, 0.0, w, h);
     }
     pub fn gradient(&self, x: f64, y: f64, w: f64, h: f64, stops: &[(f32, &str)]) {
         let grad = self.g.create_linear_gradient(x, y, x, y + h);
@@ -385,12 +412,12 @@ pub fn covers() {
                 p.label("JAM!", 320.0, 50.0, 52.0, "#ffd23f", INK);
             }
             "rps" => {
-                p.rect(0.0, 0.0, 640.0, 320.0, PAPER);
+                p.rect(0.0, 0.0, 640.0, 320.0, tone("#14121f", PAPER));
                 for x in (0..640).step_by(32) {
-                    p.line(x as f64, 0.0, x as f64, 320.0, "#17161c14", 2.0);
+                    p.line(x as f64, 0.0, x as f64, 320.0, tone("#ffffff12", "#17161c14"), 2.0);
                 }
                 for y in (0..320).step_by(32) {
-                    p.line(0.0, y as f64, 640.0, y as f64, "#17161c14", 2.0);
+                    p.line(0.0, y as f64, 640.0, y as f64, tone("#ffffff12", "#17161c14"), 2.0);
                 }
                 p.g.set_line_dash(&js_sys::Array::of2(&14.into(), &10.into())).ok();
                 p.stroke("#c8372d", 5.0);

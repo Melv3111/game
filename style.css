@@ -1,5 +1,6 @@
 *{box-sizing:border-box}
-:root{--paper:#fbfaf7;--card:#fff;--ink:#17161c;--muted:#5d5a66;--line:#17161c1c;--hot:#c8372d;--gold:#ffd23f}
+:root{--paper:#fbfaf7;--card:#fff;--ink:#17161c;--muted:#5d5a66;--line:#17161c1c;--hot:#c8372d;--gold:#ffd23f;--picked:#eeede8;--on-ink:#fff;color-scheme:light}
+:root[data-theme=dark]{--paper:#100e1a;--card:#1b1829;--ink:#f1eff8;--muted:#a5a0ba;--line:#f1eff81f;--hot:#ff6a5c;--picked:#322c4c;--on-ink:#100e1a;color-scheme:dark}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,'Segoe UI',sans-serif;padding:16px 16px calc(24px + env(safe-area-inset-bottom))}
 [hidden]{display:none!important}
@@ -20,7 +21,7 @@ button:hover{border-color:var(--ink)}
 button:active{transform:scale(.97)}
 button:disabled{opacity:.4;cursor:default}
 :focus-visible{outline:3px solid var(--hot);outline-offset:2px}
-.primary{background:var(--ink);border-color:var(--ink);color:#fff}
+.primary{background:var(--ink);border-color:var(--ink);color:var(--on-ink)}
 .link{background:none;border:0;min-height:32px;padding:0;color:var(--muted)}
 label{display:flex;align-items:center;gap:8px;color:var(--muted)}
 input[type=checkbox]{width:22px;min-height:22px;height:22px;accent-color:var(--ink)}
@@ -47,7 +48,7 @@ li{margin-bottom:8px}
 #oldGame a{color:var(--muted)}
 .phone #oldGame,.hosting #oldGame{display:none}
 
-#stage{background:var(--ink);border-radius:16px;overflow:hidden;display:flex;align-items:center;justify-content:center}
+#stage{background:#0b0914;border-radius:16px;overflow:hidden;display:flex;align-items:center;justify-content:center}
 #screen{display:block;width:100%;max-width:calc((100dvh - 200px)*16/9);min-width:min(100%,640px);height:auto;aspect-ratio:16/9;margin:0 auto}
 #stage{max-width:max(min(100%,640px),calc((100dvh - 200px)*16/9));margin:0 auto}
 #stage:fullscreen{border-radius:0}
@@ -55,7 +56,7 @@ li{margin-bottom:8px}
 #stage:fullscreen #screen{width:100vw;max-width:calc(100dvh*16/9)}
 .tabs{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:12px 0}
 .tab{line-height:1.2}
-.tab.on{background:var(--ink);border-color:var(--ink);color:#fff}
+.tab.on{background:var(--ink);border-color:var(--ink);color:var(--on-ink)}
 @media (max-width:800px){.tabs{grid-template-columns:1fr 1fr}}
 details summary{cursor:pointer;color:var(--muted)}
 .chip{display:inline-block;font-size:12px;font-weight:500;min-height:0;padding:4px 8px;border-radius:99px;border:1px solid var(--line);background:var(--card)}
@@ -67,7 +68,7 @@ button.chip{min-height:32px}
 #padHead button:not(.link){min-height:40px;font-size:14px}
 .status-card{position:relative;background:var(--card);border:2px solid var(--line);border-radius:16px;padding:16px}
 .status-card h2{padding-right:52px}
-.timer{position:absolute;top:12px;right:12px;min-width:44px;padding:4px 8px;border-radius:8px;background:var(--ink);color:var(--gold);font-weight:600;font-size:20px;text-align:center;font-variant-numeric:tabular-nums}
+.timer{position:absolute;top:12px;right:12px;min-width:44px;padding:4px 8px;border-radius:8px;background:#17161c;color:var(--gold);font-weight:600;font-size:20px;text-align:center;font-variant-numeric:tabular-nums}
 .big{font-size:36px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.2}
 .news{list-style:none;padding:0;margin:8px 0 0;font-size:14px}
 .news li:not(:first-child){color:var(--muted)}
@@ -87,25 +88,26 @@ button.chip{min-height:32px}
 .body{display:flex;flex-direction:column;align-items:center;padding:8px;line-height:1.25}
 .body canvas{width:100%;height:auto}
 .body span{font-size:12px;font-weight:500;color:var(--muted)}
-.body.on,.choice.on{border-color:var(--ink);background:#eeede8}
+.body.on,.choice.on{border-color:var(--ink);background:var(--picked)}
 #monsterName{width:100%;margin-bottom:12px}
 .wide{width:100%}
 .choices{display:grid;gap:12px;margin-top:12px}
+.choices h3{grid-column:1/-1;margin:8px 0 0}
 .choices.grid{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
 .choice{display:flex;flex-direction:column;justify-content:center;align-items:flex-start;text-align:left;padding:12px 16px;min-height:64px;line-height:1.3}
 .choices.grid .choice{align-items:center;text-align:center;font-size:18px}
 .choice span{font-size:14px;font-weight:500;color:var(--muted)}
-.choice.bail{min-height:180px;align-items:center;font-size:44px;background:var(--hot);border-color:var(--hot);color:#fff}
+.choice.bail{min-height:128px;grid-column:1/-1;align-items:center;font-size:32px;background:#c8372d;border-color:#c8372d;color:#fff}
 .choice.bail span{color:#fff;font-size:18px}
-.board-pad{display:block;width:100%;height:auto;margin-top:12px;background:var(--card);border:2px solid var(--ink);border-radius:16px;touch-action:manipulation}
+.board-pad{display:block;color:var(--ink);width:100%;height:auto;margin-top:12px;background:var(--card);border:2px solid var(--ink);border-radius:16px;touch-action:manipulation}
 .board-pad .zone{fill:#ffd23f33}
-.board-pad text{text-anchor:middle;dominant-baseline:central;font-weight:600;pointer-events:none;fill:var(--ink)}
+.board-pad text{fill:var(--ink);text-anchor:middle;dominant-baseline:central;font-weight:600;pointer-events:none}
 .standings{list-style:none;padding:0;margin:0}
 .standings li{display:flex;gap:8px;padding:8px 4px;border-bottom:1px solid var(--line);margin:0}
 .standings i{width:24px;font-style:normal;color:var(--muted)}
 .standings span{flex:1}
 .standings b,.standings i{font-variant-numeric:tabular-nums}
-.standings li.you{background:#eeede8;font-weight:600;border-radius:8px}
+.standings li.you{background:var(--picked);font-weight:600;border-radius:8px}
 #padFoot{margin-top:16px;font-size:13px;text-align:center}
 
 #help{position:fixed;inset:0;z-index:10;background:#17161c99;display:flex;align-items:flex-end;justify-content:center}
@@ -113,3 +115,5 @@ button.chip{min-height:32px}
 .sheet button{width:100%}
 @media (min-width:600px){#help{align-items:center}.sheet{border-radius:20px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+#theme{display:block;margin:24px auto 0;min-height:40px;font-size:14px}
+.hosting #theme{margin-top:8px}

@@ -21,6 +21,9 @@ extern "C" {
     fn sfx(name: &str);
     fn fullscreen(id: &str);
     fn toggle_mute() -> bool;
+    fn dark_saved() -> bool;
+    fn set_theme(dark: bool);
+    fn buzz();
 }
 
 const PREFIX: &str = "mel-games-v1-";
@@ -158,6 +161,9 @@ pub fn start() {
         last: now(),
         next_ui: 0.0,
     };
+    let night = dark_saved();
+    art::set_dark(night);
+    set_theme(night);
     // A reload in the middle of a party goes straight back in.
     let (code, name) = (store("code"), store("name"));
     let scanned = query("code").filter(|c| c.len() == 4 && c.bytes().all(|b| b.is_ascii_digit()));
@@ -200,6 +206,11 @@ fn listen() {
                     "code" => app.client.code = i.value(),
                     "monsterName" => app.draft.name = i.value(),
                     "playToo" => set_playing(app, i.checked()),
+                    "teams" => {
+                        if let Some(h) = app.host.as_mut() {
+                            h.setup.teams = i.checked();
+                        }
+                    }
                     "twoHands" => {
                         if let Some(h) = app.host.as_mut() {
                             h.setup.two_hands = i.checked();
@@ -248,6 +259,11 @@ fn command(app: &mut App, cmd: &str, at: (f64, f64)) {
         "help" => app.help = Some(n.min(GAMES.len() - 1)),
         "close" => app.help = None,
         "mute" => app.muted = toggle_mute(),
+        "theme" => {
+            let night = !art::dark();
+            art::set_dark(night);
+            set_theme(night);
+        }
         "host" => start_hosting(app, n.min(GAMES.len() - 1)),
         "join" => {
             let code = app.client.code.trim().to_string();
@@ -283,13 +299,6 @@ fn command(app: &mut App, cmd: &str, at: (f64, f64)) {
             app.scene.reset();
         }
         "full" => fullscreen("stage"),
-        "bot" => {
-            if let Some(h) = app.host.as_mut() {
-                for _ in 0..n.max(1) {
-                    h.lobby.add_bot();
-                }
-            }
-        }
         "kick" => {
             if let Some(h) = app.host.as_mut() {
                 h.lobby.remove(n as u32);
@@ -298,6 +307,7 @@ fn command(app: &mut App, cmd: &str, at: (f64, f64)) {
         // Buttons from the current phone view.
         "choice" => {
             if let Some(c) = current_view(app).and_then(|v| v.choices.get(n).cloned()) {
+                buzz();
                 send(app, c.action);
                 sfx("pop");
             }
@@ -356,7 +366,7 @@ fn start_hosting(app: &mut App, n: usize) {
         lobby: Lobby::default(),
         conns: HashMap::new(),
         sent: HashMap::new(),
-        setup: Setup { kind: g.kind, rounds: g.rounds, trial: false, two_hands: false },
+        setup: Setup { kind: g.kind, rounds: g.rounds, trial: false, two_hands: false, teams: false },
         game: None,
         seat: None,
         tries: 0,
@@ -402,6 +412,7 @@ fn begin(app: &mut App, trial: bool) {
     h.setup.trial = trial;
     h.game = Some(Any::new(h.setup, &players, seed()));
     app.scene.reset();
+    app.scene.open_title();
 }
 
 fn leave(app: &mut App) {
@@ -472,6 +483,28 @@ fn push_views(h: &mut Host) {
             }
         }
     }
+}
+
+/// For testing alone: type `bots(10)` in the browser console on the host's page.
+/// `bots(0)` takes them out again.
+#[wasm_bindgen]
+pub fn bots(count: usize) -> String {
+    let mut said = "Host a game first, then run this again".to_string();
+    with_app(|app| {
+        if let Some(h) = app.host.as_mut() {
+            if h.game.is_some() {
+                said = "End the game first, then run this again".into();
+                return;
+            }
+            h.lobby.players.retain(|p| !p.bot);
+            for _ in 0..count.min(crate::lobby::MAX_PLAYERS) {
+                h.lobby.add_bot();
+            }
+            said = format!("{} test bots in the room", h.lobby.players.iter().filter(|p| p.bot).count());
+            ui::render(app);
+        }
+    });
+    said
 }
 
 /// Everything the network tells us. `a` is a connection or error name, `data` a message.
@@ -685,6 +718,8 @@ fn sound_of(fx: &Fx) -> Option<&'static str> {
         Fx::Callout(_) => "callout",
         Fx::Chute { .. } => "whoosh",
         Fx::Tick => "tick",
+        Fx::Dash { .. } => "whoosh",
+        Fx::Burst { .. } => "clash",
         Fx::Drumroll => "drumroll",
         Fx::Clash => "clash",
         Fx::Fanfare => "fanfare",

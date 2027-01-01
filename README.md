@@ -16,7 +16,7 @@ then `./build.sh` and `node server.js`, and open http://localhost:3000.
 
 Tests
 `cargo test --manifest-path party-src/Cargo.toml` plays every game with bots.
-Add ?bots=30 to the address before hosting to fill a room with bots.
+To test alone, host a game, open the browser console (F12) and type bots(10).
 
 Settings that are easy to change
 Bodies, upgrades, round lengths, road speeds, jam limits and starting points are

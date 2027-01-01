@@ -7,7 +7,7 @@ use crate::view::{Action, Card, Choice, View};
 use std::collections::HashMap;
 
 pub const DEFAULT_ROUNDS: u32 = 5;
-pub const HITS_TO_WIN: u8 = 3;
+pub const HITS_TO_WIN: u8 = 4;
 const BUILD_SECS: f32 = 60.0;
 const UPGRADE_SECS: f32 = 15.0;
 const RESULT_SECS: f32 = 6.0;
@@ -15,10 +15,47 @@ const MOVE_SECS: f32 = 10.0;
 const DRUM_SECS: f32 = 3.0;
 const REVEAL_SECS: f32 = 3.5;
 /// After this long everyone starts taking damage, so a brawl always ends.
-const SUDDEN_DEATH: f32 = 22.0;
+const SUDDEN_DEATH: f32 = 30.0;
+/// The ring of fire starts closing after this long.
+const RING_START: f32 = 7.0;
+/// Share of full health a survivor gets back between rounds without resting.
+const RECOVER: f32 = 0.4;
+const STANCE: u32 = 10;
+const REST: u32 = 20;
+const REROLL: u32 = 21;
+const UNLEASH: u32 = 30;
+pub const SUPER: u8 = 3;
+
+/// Battle plans, picked every round: name and what it does.
+pub const STANCES: [(&str, &str); 5] = [
+    ("Brawl", "Fight whoever is closest"),
+    ("Berserk", "Hit 30% harder, take 25% more"),
+    ("Turtle", "Take 35% less, hit 25% softer, crawl"),
+    ("Vulture", "Chase the weakest and finish them"),
+    ("Hunter", "Chase the body you beat, run fast"),
+];
+
+/// Pairs of upgrades that unlock something extra.
+pub const COMBOS: [(u8, u8, &str, &str); 5] = [
+    (WINGS, CLAWS, "Falcon", "attacks even faster"),
+    (FIRE, BOOM, "Inferno", "breathes fire twice as often"),
+    (IRON, SPIKES, "Fortress", "double spike damage"),
+    (FISTS, FANGS, "Brute", "hits 25% harder"),
+    (PHOENIX, HEART, "Undying", "gets up with most of its health"),
+];
+
+/// Each body's once-a-round power, fired from the phone.
+pub const SPECIALS: [(&str, &str); 3] = [
+    ("Ground slam", "Hurt and stun everyone close"),
+    ("Dash strike", "Jump to the weakest and hit twice as hard"),
+    ("Needle burst", "Spikes fly at everyone nearby"),
+];
 const SNACKS_PER_MONSTER: u8 = 2;
 
 pub const ARENA: (f32, f32, f32, f32) = (60.0, 170.0, 1860.0, 1000.0);
+pub fn center() -> (f32, f32) {
+    ((ARENA.0 + ARENA.2) / 2.0, (ARENA.1 + ARENA.3) / 2.0)
+}
 
 
 pub struct Body {
@@ -34,9 +71,9 @@ pub struct Body {
 }
 
 pub const BODIES: [Body; 3] = [
-    Body { name: "Chunky", desc: "Takes many hits but slow. Beats Spiky.", hp: 150.0, speed: 95.0, hit: 12.0, every: 1.0, dodge: 0.0, thorns: 0.0, beats: 2 },
-    Body { name: "Speedy", desc: "Dodges and strikes first, but fragile. Beats Chunky.", hp: 95.0, speed: 190.0, hit: 11.0, every: 0.75, dodge: 0.22, thorns: 0.0, beats: 0 },
-    Body { name: "Spiky", desc: "Hurts attackers, weak attacks. Beats Speedy.", hp: 120.0, speed: 130.0, hit: 9.0, every: 0.95, dodge: 0.0, thorns: 4.0, beats: 1 },
+    Body { name: "Chunky", desc: "Takes many hits but slow. Beats Spiky.", hp: 124.0, speed: 95.0, hit: 12.0, every: 1.0, dodge: 0.0, thorns: 0.0, beats: 2 },
+    Body { name: "Speedy", desc: "Dodges and strikes first, but fragile. Beats Chunky.", hp: 123.0, speed: 190.0, hit: 14.0, every: 0.75, dodge: 0.32, thorns: 0.0, beats: 0 },
+    Body { name: "Spiky", desc: "Hurts attackers, weak attacks. Beats Speedy.", hp: 126.0, speed: 130.0, hit: 11.0, every: 0.95, dodge: 0.0, thorns: 5.0, beats: 1 },
 ];
 const BEATS_BONUS: f32 = 1.3;
 
@@ -69,15 +106,16 @@ pub const UPGRADES: [Upgrade; 10] = [
     Upgrade { name: "Second wind", desc: "Gets back up once each round" },
 ];
 
-pub const MOVES: [(&str, &str, &str); 3] = [
+pub const MOVES: [(&str, &str, &str); 4] = [
     ("Smash", "👊", "Beats Grab"),
     ("Block", "🛡️", "Beats Smash"),
     ("Grab", "🤲", "Beats Block"),
+    ("Super", "⚡", "Once only. Beats all three and counts double"),
 ];
 
 /// Which of two showdown moves lands a hit: Some(0), Some(1) or a clash.
 pub fn duel_winner(a: u8, b: u8) -> Option<usize> {
-    let beats = |x, y| matches!((x, y), (0, 2) | (2, 1) | (1, 0));
+    let beats = |x, y| matches!((x, y), (0, 2) | (2, 1) | (1, 0)) || (x == SUPER && y != SUPER);
     if beats(a, b) {
         Some(0)
     } else if beats(b, a) {
@@ -112,9 +150,17 @@ pub struct Monster {
     offer: Vec<u8>,
     picked: bool,
     pub kos: u32,
+    pub stance: u8,
+    pub coins: u32,
+    /// The special has not been used this round.
+    pub charged: bool,
 }
 
 impl Monster {
+    pub fn combo(&self, n: usize) -> bool {
+        let (a, b, ..) = COMBOS[n];
+        self.upgrades.contains(&a) && self.upgrades.contains(&b)
+    }
     pub fn count(&self, u: u8) -> f32 {
         self.upgrades.iter().filter(|&&x| x == u).count() as f32
     }
@@ -150,6 +196,9 @@ pub struct Showdown {
     pub moves: [Option<u8>; 2],
     /// Who landed the last hit.
     pub last: Option<usize>,
+    pub used_super: [bool; 2],
+    /// Every move revealed so far, for the mind games.
+    pub history: [Vec<u8>; 2],
 }
 
 pub struct Royale {
@@ -203,6 +252,9 @@ impl Royale {
                 offer: vec![],
                 picked: false,
                 kos: 0,
+                stance: 0,
+                coins: 1,
+                charged: false,
             })
             .collect();
         let mut g = Royale {
@@ -249,6 +301,82 @@ impl Royale {
         self.phase = phase;
         self.left = secs;
         self.age = 0.0;
+    }
+
+    /// Stance, rest or reroll between rounds.
+    fn plan(&mut self, id: u32, n: u32) {
+        let Some(i) = self.index(id) else { return };
+        if !self.monsters[i].alive {
+            return;
+        }
+        if (STANCE..STANCE + STANCES.len() as u32).contains(&n) {
+            self.monsters[i].stance = (n - STANCE) as u8;
+        } else if n == REST && !self.monsters[i].picked {
+            let m = &mut self.monsters[i];
+            m.hp = m.max_hp();
+            m.coins += 1;
+            m.picked = true;
+        } else if n == REROLL && !self.monsters[i].picked && self.monsters[i].coins > 0 {
+            self.monsters[i].coins -= 1;
+            self.offer(i);
+        }
+    }
+
+    fn offer(&mut self, i: usize) {
+        let mut pool: Vec<u8> = (0..UPGRADES.len() as u8).collect();
+        self.monsters[i].offer = (0..3).map(|_| pool.remove(self.rng.below(pool.len()))).collect();
+    }
+
+    /// The once-a-round special. When to press it is the whole game.
+    fn unleash(&mut self, id: u32) {
+        let Some(i) = self.index(id) else { return };
+        let m = &self.monsters[i];
+        if !m.alive || !m.charged || m.stun > 0.0 || self.age < 1.5 || self.alive() <= self.target {
+            return;
+        }
+        let (x, y, body, name) = (m.x, m.y, m.body as usize, m.name.clone());
+        let hit = m.stats().hit * (1.0 + 0.4 * m.count(FISTS));
+        self.monsters[i].charged = false;
+        self.fx.push(Fx::Callout(format!("{name}: {}", SPECIALS[body].0.to_uppercase())));
+        let near = |g: &Royale, reach: f32| -> Vec<usize> {
+            (0..g.monsters.len())
+                .filter(|&j| j != i && g.monsters[j].alive && (g.monsters[j].x - x).hypot(g.monsters[j].y - y) < reach)
+                .collect()
+        };
+        match body {
+            0 => {
+                self.fx.push(Fx::Boom { x, y });
+                for j in near(self, 250.0) {
+                    self.monsters[j].stun = 1.0;
+                    self.damage(j, 12.0, Some(i));
+                }
+            }
+            1 => {
+                let weakest = (0..self.monsters.len())
+                    .filter(|&j| j != i && self.monsters[j].alive)
+                    .min_by(|&a, &b| self.monsters[a].hp.total_cmp(&self.monsters[b].hp));
+                if let Some(j) = weakest {
+                    let (tx, ty) = (self.monsters[j].x, self.monsters[j].y);
+                    self.fx.push(Fx::Dash { from: (x, y), to: (tx, ty) });
+                    self.monsters[i].x = tx - 50.0;
+                    self.monsters[i].y = ty;
+                    self.monsters[i].lunge = 0.0;
+                    self.damage(j, hit * 3.0, Some(i));
+                }
+            }
+            _ => {
+                self.fx.push(Fx::Burst { x, y });
+                for j in near(self, 300.0) {
+                    self.damage(j, 30.0, Some(i));
+                }
+            }
+        }
+    }
+
+    /// How far the safe ring reaches right now, as half width and half height.
+    pub fn ring(&self) -> (f32, f32) {
+        let t = ((self.age - RING_START) / (SUDDEN_DEATH - RING_START)).clamp(0.0, 1.0);
+        (1150.0 - 850.0 * t, 640.0 - 440.0 * t)
     }
 
     /// A knocked out player (or a latecomer) helps the monster they back. Once per round.
@@ -302,10 +430,16 @@ impl Royale {
             if !m.alive {
                 continue;
             }
-            let mut pool: Vec<u8> = (0..UPGRADES.len() as u8).collect();
-            m.offer = (0..3).map(|_| pool.remove(self.rng.below(pool.len()))).collect();
             m.picked = false;
-            m.hp = m.max_hp();
+            m.hp = (m.hp + m.max_hp() * RECOVER).min(m.max_hp());
+            if self.round > 1 {
+                m.coins += 1;
+            }
+        }
+        for i in 0..self.monsters.len() {
+            if self.monsters[i].alive {
+                self.offer(i);
+            }
         }
         self.enter(Phase::Upgrade, UPGRADE_SECS);
     }
@@ -340,8 +474,8 @@ impl Royale {
             let m = &mut self.monsters[i];
             m.x = x0 + (x1 - x0) * ((n % cols) as f32 + 0.5) / cols as f32 + jitter.0;
             m.y = y0 + (y1 - y0) * ((n / cols) as f32 + 0.5) / rows as f32 + jitter.1;
-            m.hp = m.max_hp();
             m.cooldown = cooldown;
+            m.charged = true;
             m.breath = self.rng.range(1.5, 3.0);
             m.revived = false;
             m.snacks = 0;
@@ -368,6 +502,15 @@ impl Royale {
             if !self.monsters[i].alive {
                 continue;
             }
+            let (rx, ry) = self.ring();
+            let (cx, cy) = center();
+            let outside = ((self.monsters[i].x - cx) / rx).powi(2) + ((self.monsters[i].y - cy) / ry).powi(2) > 1.0;
+            if outside {
+                self.damage(i, 9.0 * dt, None);
+                if !self.monsters[i].alive {
+                    continue;
+                }
+            }
             if self.age > SUDDEN_DEATH {
                 let d = (self.age - SUDDEN_DEATH) * 4.0 * dt;
                 self.damage(i, d, None);
@@ -386,9 +529,16 @@ impl Royale {
             }
             let (x, y, r) = (self.monsters[i].x, self.monsters[i].y, self.monsters[i].radius());
             let dist = |m: &Monster| ((m.x - x).powi(2) + (m.y - y).powi(2)).sqrt();
+            let (stance, beats) = (self.monsters[i].stance, self.monsters[i].stats().beats);
+            // Lower is a better target.
+            let want = |o: &Monster| match stance {
+                3 => dist(o) + o.hp * 7.0,
+                4 if o.body == beats => dist(o) * 0.35,
+                _ => dist(o),
+            };
             let Some(j) = (0..n)
                 .filter(|&j| j != i && self.monsters[j].alive)
-                .min_by(|&a, &b| dist(&self.monsters[a]).total_cmp(&dist(&self.monsters[b])))
+                .min_by(|&a, &b| want(&self.monsters[a]).total_cmp(&want(&self.monsters[b])))
             else {
                 break;
             };
@@ -396,14 +546,21 @@ impl Royale {
             let (tx, ty) = (self.monsters[j].x, self.monsters[j].y);
             let reach = r + self.monsters[j].radius() + 12.0;
             let m = &self.monsters[i];
-            let speed = m.stats().speed * (1.0 + 0.4 * m.count(WINGS));
+            let speed = m.stats().speed * (1.0 + 0.4 * m.count(WINGS)) * [1.0, 1.1, 0.5, 1.2, 1.35][m.stance as usize];
             if m.count(FIRE) > 0.0 && m.breath <= 0.0 && d < 330.0 {
                 let burn = 14.0 * m.count(FIRE);
-                self.monsters[i].breath = 3.0;
+                self.monsters[i].breath = if self.monsters[i].combo(1) { 1.5 } else { 3.0 };
                 self.fx.push(Fx::Fire { from: (x, y), to: (tx, ty) });
                 self.damage(j, burn, Some(i));
             }
-            if d > reach {
+            // Caught in the fire with nothing in reach: get back inside.
+            if outside && d > reach {
+                let (hx, hy) = (cx - x, cy - y);
+                let l = hx.hypot(hy).max(1.0);
+                let m = &mut self.monsters[i];
+                m.x += hx / l * speed * dt;
+                m.y += hy / l * speed * dt;
+            } else if d > reach {
                 let step = (speed * dt).min(d - reach);
                 let m = &mut self.monsters[i];
                 m.x += (tx - x) / d * step;
@@ -418,14 +575,22 @@ impl Royale {
     fn attack(&mut self, i: usize, j: usize) {
         let (a, d) = (&self.monsters[i], &self.monsters[j]);
         let mut hit = a.stats().hit * (1.0 + 0.4 * a.count(FISTS));
+        hit *= [1.0, 1.3, 0.75, 1.0, 1.0][a.stance as usize];
+        if a.stance == 3 && d.hp < d.max_hp() * 0.5 {
+            hit *= 1.3;
+        }
+        if a.combo(3) {
+            hit *= 1.25;
+        }
+        hit *= [1.0, 1.25, 0.65, 1.0, 1.0][d.stance as usize];
         if a.stats().beats == d.body {
             hit *= BEATS_BONUS;
         }
         hit *= self.rng.range(0.85, 1.15);
         let dodge = (d.stats().dodge + 0.12 * d.count(WINGS)).min(0.5);
-        let thorns = d.stats().thorns + 5.0 * d.count(SPIKES);
+        let thorns = (d.stats().thorns + 5.0 * d.count(SPIKES)) * if d.combo(2) { 2.0 } else { 1.0 };
         let leech = 0.35 * a.count(FANGS);
-        let every = a.stats().every / (1.0 + 0.3 * a.count(CLAWS));
+        let every = a.stats().every / (1.0 + 0.3 * a.count(CLAWS) + if a.combo(0) { 0.35 } else { 0.0 });
         let at = (d.x, d.y);
         self.monsters[i].cooldown = every;
         self.monsters[i].lunge = 0.0;
@@ -461,7 +626,7 @@ impl Royale {
         }
         if m.count(PHOENIX) > 0.0 && !m.revived {
             m.revived = true;
-            m.hp = m.max_hp() * 0.35;
+            m.hp = m.max_hp() * if m.combo(4) { 0.8 } else { 0.35 };
             let id = m.id;
             self.tell(id, "Second wind got you back up");
             return amount;
@@ -472,6 +637,7 @@ impl Royale {
         if let Some(a) = by {
             if a != j {
                 self.monsters[a].kos += 1;
+                self.monsters[a].coins += 1;
                 let (aid, aname) = (self.monsters[a].id, self.monsters[a].name.clone());
                 self.tell(aid, format!("You knocked out {name}"));
                 self.tell(id, format!("{aname} knocked you out"));
@@ -546,7 +712,8 @@ impl Royale {
         self.showdown.last = duel_winner(a, b);
         match self.showdown.last {
             Some(s) => {
-                self.showdown.score[s] += 1;
+                let mv = [a, b][s];
+                self.showdown.score[s] += if mv == SUPER { 2 } else { 1 };
                 let (w, l) = (self.showdown.pair[s], self.showdown.pair[1 - s]);
                 self.tell(w, "Your hit landed");
                 self.tell(l, "You got hit");
@@ -555,6 +722,12 @@ impl Royale {
                 for id in self.showdown.pair {
                     self.tell(id, "Clash, nobody got hit");
                 }
+            }
+        }
+        for (side, mv) in [a, b].into_iter().enumerate() {
+            self.showdown.history[side].push(mv);
+            if mv == SUPER {
+                self.showdown.used_super[side] = true;
             }
         }
         self.fx.push(Fx::Clash);
@@ -599,13 +772,16 @@ impl Game for Royale {
                     let m = &mut self.monsters[i];
                     if m.alive && !m.picked {
                         if let Some(&u) = m.offer.get(*n as usize) {
+                            let before = m.max_hp();
                             m.upgrades.push(u);
                             m.picked = true;
-                            m.hp = m.max_hp();
+                            m.hp += m.max_hp() - before;
                         }
                     }
                 }
             }
+            (Phase::Upgrade, Action::Choose(n)) => self.plan(id, *n),
+            (Phase::Fight, Action::Choose(UNLEASH)) => self.unleash(id),
             (_, Action::Back(t)) => {
                 let watching = self.monster(id).map_or(true, |m| !m.alive);
                 if watching && self.monster(*t).is_some_and(|m| m.alive) {
@@ -616,7 +792,9 @@ impl Game for Royale {
             (Phase::Fight, Action::Banana) => self.throw(id, true),
             (Phase::Move, Action::Move(mv)) if (*mv as usize) < MOVES.len() => {
                 if let Some(side) = self.showdown.pair.iter().position(|&p| p == id) {
-                    self.showdown.moves[side] = Some(*mv);
+                    if *mv != SUPER || !self.showdown.used_super[side] {
+                        self.showdown.moves[side] = Some(*mv);
+                    }
                 }
             }
             _ => {}
@@ -710,11 +888,16 @@ impl Game for Royale {
                 self.act(id, &action);
             }
             (Phase::Upgrade, Some((_, true, false))) if r < 0.05 => {
+                let plan = STANCE + self.rng.below(STANCES.len()) as u32;
+                self.act(id, &Action::Choose(plan));
+                let hurt = self.monster(id).is_some_and(|m| m.hp < m.max_hp() * 0.4);
                 let n = self.rng.below(3) as u8;
-                self.act(id, &Action::Upgrade(n));
+                let action = if hurt { Action::Choose(REST) } else { Action::Upgrade(n) };
+                self.act(id, &action);
             }
+            (Phase::Fight, Some((_, true, _))) if r < 0.006 => self.unleash(id),
             (Phase::Move, _) if r < 0.03 && self.showdown.pair.contains(&id) => {
-                let n = self.rng.below(3) as u8;
+                let n = self.rng.below(4) as u8;
                 self.act(id, &Action::Move(n));
             }
             (_, Some((_, false, _))) if r < 0.02 => {
@@ -755,6 +938,7 @@ impl Game for Royale {
             desc: desc.into(),
             action,
             on,
+            group: String::new(),
         };
         let spectator_choices = |v: &mut View| {
             let backed = self.backing.get(&id).and_then(|&t| self.monster(t)).filter(|m| m.alive);
@@ -786,16 +970,30 @@ impl Game for Royale {
             Phase::Upgrade if alive => {
                 let m = me.unwrap();
                 v.title = format!("{round}: pick an upgrade");
-                v.sub = if m.picked { "Got it. Wait for the fight".into() } else { "Choose 1 of 3".into() };
+                v.sub = if m.picked { "Locked in. You can still change your battle plan".into() } else { "Grow stronger, or rest and heal".into() };
+                v.big = format!("{} coin{}", m.coins, if m.coins == 1 { "" } else { "s" });
+                let grouped = |mut c: Choice, group: &str| {
+                    c.group = group.into();
+                    c
+                };
                 if !m.picked {
                     for (n, &u) in m.offer.iter().enumerate() {
                         let up = &UPGRADES[u as usize];
-                        v.choices.push(choice(up.name, up.desc, Action::Upgrade(n as u8), false));
+                        let combo = COMBOS.iter().find(|c| (c.0 == u && m.upgrades.contains(&c.1)) || (c.1 == u && m.upgrades.contains(&c.0)));
+                        let desc = combo.map_or_else(|| up.desc.to_string(), |c| format!("{}. {} combo: {}", up.desc, c.2, c.3));
+                        v.choices.push(grouped(choice(up.name, &desc, Action::Upgrade(n as u8), false), "1. Upgrade or rest"));
                     }
+                    v.choices.push(grouped(choice("Rest", "Full health and a coin, no upgrade", Action::Choose(REST), false), "1. Upgrade or rest"));
+                    if m.coins > 0 {
+                        v.choices.push(grouped(choice("New choices", "Costs 1 coin", Action::Choose(REROLL), false), "1. Upgrade or rest"));
+                    }
+                }
+                for (n, (name, desc)) in STANCES.iter().enumerate() {
+                    v.choices.push(grouped(choice(name, desc, Action::Choose(STANCE + n as u32), m.stance as usize == n), "2. Battle plan"));
                 }
             }
             Phase::Upgrade | Phase::Fight => {
-                v.title = if self.phase == Phase::Fight { format!("{round}: fight!") } else { round };
+                v.title = if self.phase == Phase::Fight { format!("{round}: fight") } else { round };
                 v.sub = if alive {
                     format!("Your monster is fighting. {} left", self.alive())
                 } else {
@@ -803,6 +1001,11 @@ impl Game for Royale {
                 };
                 if !alive {
                     spectator_choices(&mut v);
+                } else if let (Some(m), Phase::Fight) = (me, self.phase) {
+                    if m.charged {
+                        let (name, desc) = SPECIALS[m.body as usize];
+                        v.choices.push(choice(&format!("Unleash: {name}"), &format!("{desc}. Once per round"), Action::Choose(UNLEASH), false));
+                    }
                 }
                 if self.phase == Phase::Fight {
                     v.secs = 0;
@@ -822,8 +1025,13 @@ impl Game for Royale {
                     v.secs = 0;
                 }
                 if let Some(side) = s.pair.iter().position(|&p| p == id) {
+                    let theirs: Vec<&str> = s.history[1 - side].iter().map(|&m| MOVES[m as usize].0).collect();
+                    v.news = vec![
+                        if theirs.is_empty() { "They have not moved yet".into() } else { format!("Their moves so far: {}", theirs.join(", ")) },
+                        if s.used_super[1 - side] { "Their SUPER is gone".into() } else { "They still have a SUPER".into() },
+                    ];
                     if self.phase == Phase::Move {
-                        for (n, (name, _, desc)) in MOVES.iter().enumerate() {
+                        for (n, (name, _, desc)) in MOVES.iter().enumerate().filter(|(n, _)| *n != SUPER as usize || !s.used_super[side]) {
                             v.choices.push(choice(name, desc, Action::Move(n as u8), s.moves[side] == Some(n as u8)));
                         }
                     }

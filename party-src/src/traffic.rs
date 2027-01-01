@@ -13,7 +13,7 @@ pub const ROADS: [(&str, f32, f32); 3] =
 const JAMMED: f32 = 1.0;
 const BLOCK: u32 = 10;
 pub const TEAM_NAMES: [&str; 6] = ["Red", "Orange", "Yellow", "Green", "Blue", "Violet"];
-const TEAM_COLORS: [u8; 6] = [0, 1, 2, 3, 5, 6];
+pub const TEAM_COLORS: [u8; 6] = [0, 1, 2, 3, 5, 6];
 
 pub fn team_color(t: usize) -> &'static str {
     COLORS[TEAM_COLORS[t] as usize]

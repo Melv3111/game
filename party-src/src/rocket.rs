@@ -204,7 +204,7 @@ impl Game for Rocket {
                 Some(m) => v.sub = format!("You bailed at {m:.2}x and won {}", (r.bet as f32 * m) as u32),
                 None => {
                     v.sub = format!("{} points on board", r.bet);
-                    v.choices.push(choice("BAIL", "Jump now", Action::Choose(BAIL), false));
+                    v.choices.push(choice("Bail", "Jump now", Action::Choose(BAIL), false));
                 }
             },
             Phase::Boom => {

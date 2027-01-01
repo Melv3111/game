@@ -18,7 +18,19 @@ const RESULT_SECS: f32 = 8.0;
 const DROP_LIMIT: f32 = 45.0;
 const STEP: f32 = 1.0 / 240.0;
 const GRAVITY: f32 = 750.0;
-const MAX_SPEED: f32 = 900.0;
+const MAX_SPEED: f32 = 1000.0;
+pub const STAR_POINTS: u32 = 5;
+pub const HOLE_REACH: f32 = 210.0;
+const GADGET: u32 = 40;
+const BOOST: u32 = 50;
+/// What you can drop on the board.
+pub const GADGETS: [(&str, &str); 3] = [
+    ("Bumper", "Bounces marbles hard"),
+    ("Launcher", "Fires them back up"),
+    ("Black hole", "Drags in whoever passes"),
+];
+/// Finish gates, left to right: bonus points. Shuffled every round.
+pub const GATES: [i32; 5] = [0, 5, 15, -8, 5];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Phase {
@@ -46,6 +58,12 @@ pub struct Marble {
     pub place: Option<u32>,
     pub score: u32,
     stuck: f32,
+    pub gadget: u8,
+    /// The mid-drop kick has not been used.
+    pub boost: bool,
+    pub stars: u32,
+    /// Bonus from the finish gate this round.
+    pub gate: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -67,8 +85,12 @@ pub struct Marbles {
     pub marbles: Vec<Marble>,
     pub pegs: Vec<(f32, f32)>,
     pub spinners: Vec<Spinner>,
-    /// Bumpers revealed so far.
-    pub bumpers: Vec<(f32, f32, usize)>,
+    /// Ramps off both walls, so there is no free fall down an edge: x1, y1, x2, y2.
+    pub ledges: Vec<(f32, f32, f32, f32)>,
+    /// Gadgets revealed so far: where, whose, and which kind.
+    pub bumpers: Vec<(f32, f32, usize, u8)>,
+    pub stars: Vec<(f32, f32)>,
+    pub gates: [i32; 5],
     /// Time in the drop, which also turns the spinners.
     pub clock: f32,
     /// Below 1 during the slow-motion ending.
@@ -80,24 +102,7 @@ pub struct Marbles {
 
 impl Marbles {
     pub fn new(players: &[(u32, String)], rounds: u32, trial: bool, seed: u64) -> Self {
-        let mut rng = Rng::new(seed);
-        let mut pegs = vec![];
-        for row in 0..14 {
-            let y = 330.0 + row as f32 * 125.0;
-            let offset = if row % 2 == 0 { 75.0 } else { 150.0 };
-            let mut x = offset;
-            while x < W - 40.0 {
-                pegs.push((x + rng.range(-14.0, 14.0), y + rng.range(-14.0, 14.0)));
-                x += 150.0;
-            }
-        }
-        let spinners: Vec<Spinner> = [(420.0, 700.0), (1180.0, 700.0), (800.0, 1180.0), (340.0, 1620.0), (1260.0, 1620.0)]
-            .iter()
-            .enumerate()
-            .map(|(i, &(x, y))| Spinner { x, y, len: 110.0, speed: if i % 2 == 0 { 2.2 } else { -2.2 } })
-            .collect();
-        // Pegs would trap marbles against a spinner.
-        pegs.retain(|p| spinners.iter().all(|s| (p.0 - s.x).hypot(p.1 - s.y) > s.len + 55.0));
+        let rng = Rng::new(seed);
         let mut g = Marbles {
             rng,
             phase: Phase::Color,
@@ -107,9 +112,12 @@ impl Marbles {
             rounds: if trial { 1 } else { rounds.max(1) },
             trial,
             marbles: vec![],
-            pegs,
-            spinners,
+            pegs: vec![],
+            spinners: vec![],
+            ledges: vec![],
             bumpers: vec![],
+            stars: vec![],
+            gates: GATES,
             clock: 0.0,
             slow: 1.0,
             finished: 0,
@@ -119,7 +127,58 @@ impl Marbles {
         for (id, name) in players {
             g.join(*id, name);
         }
+        g.build_board();
         g
+    }
+
+    /// A fresh board every round: pegs, spinners, stars and finish gates.
+    fn build_board(&mut self) {
+        let rng = &mut self.rng;
+        let mut pegs = vec![];
+        for row in 0..14 {
+            let y = 330.0 + row as f32 * 125.0;
+            let offset = if row % 2 == 0 { 75.0 } else { 150.0 };
+            let mut x = offset;
+            while x < W - 40.0 {
+                pegs.push((x + rng.range(-30.0, 30.0), y + rng.range(-24.0, 24.0)));
+                x += 150.0;
+            }
+        }
+        let layouts: [&[(f32, f32, f32)]; 3] = [
+            &[(420.0, 700.0, 110.0), (1180.0, 700.0, 110.0), (800.0, 1180.0, 110.0), (340.0, 1620.0, 110.0), (1260.0, 1620.0, 110.0)],
+            &[(800.0, 620.0, 220.0), (380.0, 1150.0, 150.0), (1220.0, 1150.0, 150.0), (800.0, 1700.0, 220.0)],
+            &[(260.0, 600.0, 100.0), (800.0, 850.0, 100.0), (1340.0, 600.0, 100.0), (500.0, 1350.0, 100.0), (1100.0, 1350.0, 100.0), (800.0, 1750.0, 130.0)],
+        ];
+        self.spinners = layouts[self.round as usize % 3]
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y, len))| Spinner { x, y, len, speed: if i % 2 == 0 { 2.4 } else { -2.4 } * 110.0 / len.max(110.0) })
+            .collect();
+        // Pegs would trap marbles against a spinner.
+        let spinners = &self.spinners;
+        pegs.retain(|p| spinners.iter().all(|s| (p.0 - s.x).hypot(p.1 - s.y) > s.len + 55.0));
+        self.ledges = (0..10)
+            .map(|i| {
+                let y = 320.0 + i as f32 * 175.0 + rng.range(-30.0, 30.0);
+                let (len, drop) = (rng.range(130.0, 230.0), rng.range(70.0, 120.0));
+                let left = (i + self.round as usize) % 2 == 0;
+                if left { (0.0, y, len, y + drop) } else { (W, y, W - len, y + drop) }
+            })
+            .collect();
+        // The other wall gets its own set, offset in height.
+        let mirrored: Vec<_> = self.ledges.iter().map(|l| (W - l.0, l.1 + 95.0, W - l.2, l.3 + 95.0)).filter(|l| l.3 < FINISH - 130.0).collect();
+        self.ledges.extend(mirrored);
+        let ledges = &self.ledges;
+        pegs.retain(|p| ledges.iter().all(|&l| {
+            let (x, y) = nearest(l, p.0, p.1);
+            (p.0 - x).hypot(p.1 - y) > PEG_R + 2.0 * MARBLE_R + 10.0
+        }));
+        self.pegs = pegs;
+        self.stars = (0..8).map(|i| (rng.range(100.0, W - 100.0), 450.0 + i as f32 * 200.0 + rng.range(-50.0, 50.0))).collect();
+        self.gates = GATES;
+        for i in (1..self.gates.len()).rev() {
+            self.gates.swap(i, rng.below(i + 1));
+        }
     }
 
     fn enter(&mut self, phase: Phase, secs: f32) {
@@ -139,7 +198,11 @@ impl Marbles {
             m.start = None;
             m.bumper = None;
             m.place = None;
+            m.boost = true;
+            m.stars = 0;
+            m.gate = 0;
         }
+        self.build_board();
         if self.double() {
             self.fx.push(Fx::Callout("DOUBLE POINTS".into()));
         }
@@ -173,10 +236,13 @@ impl Marbles {
         self.finished += 1;
         let place = self.finished;
         let n = self.marbles.len() as u32;
-        let points = (n + 1 - place) * if self.double() { 2 } else { 1 };
+        let twice = if self.double() { 2 } else { 1 };
+        let gate = self.gates[((self.marbles[i].x / W * 5.0) as usize).min(4)];
         let m = &mut self.marbles[i];
         m.place = Some(place);
-        m.score += points;
+        m.gate = gate;
+        let points = ((n + 1 - place + m.stars * STAR_POINTS) as i32 + gate).max(0) as u32;
+        m.score += points * twice;
         if place <= 3 {
             let medal = ["🥇", "🥈", "🥉"][place as usize - 1];
             self.fx.push(Fx::Callout(format!("{medal} {}", m.name)));
@@ -207,8 +273,34 @@ impl Marbles {
                     bounce(m, px, py, MARBLE_R + PEG_R, 0.55, 0.0);
                 }
             }
-            for &(bx, by, _) in &self.bumpers {
-                bounce(m, bx, by, MARBLE_R + BUMPER_R, 0.9, 260.0);
+            // Only the nearest black hole pulls, and more weakly than gravity,
+            // so it bends a marble's path but can never hold it.
+            let mut hole: Option<(f32, f32, f32)> = None;
+            for &(bx, by, _, kind) in &self.bumpers {
+                let d = (bx - m.x).hypot(by - m.y);
+                match kind {
+                    0 => bounce(m, bx, by, MARBLE_R + BUMPER_R, 0.9, 300.0),
+                    1 => {
+                        if d < MARBLE_R + BUMPER_R && m.vy > -200.0 {
+                            m.vy = -780.0;
+                            m.vx += (m.x - bx) * 6.0;
+                        }
+                    }
+                    _ => {
+                        if d < HOLE_REACH && d > 1.0 && hole.map_or(true, |h| d < h.2) {
+                            hole = Some((bx, by, d));
+                        }
+                    }
+                }
+            }
+            if let Some((bx, by, d)) = hole {
+                let pull = 650.0 * (1.0 - d / HOLE_REACH);
+                m.vx += (bx - m.x) / d * pull * dt;
+                m.vy += (by - m.y) / d * pull * dt;
+            }
+            for &l in &self.ledges {
+                let (x, y) = nearest(l, m.x, m.y);
+                bounce(m, x, y, MARBLE_R + 7.0, 0.45, 0.0);
             }
             for s in &self.spinners {
                 let (sin, cos) = (self.clock * s.speed).sin_cos();
@@ -256,6 +348,12 @@ impl Marbles {
                 m.vx = self.rng.range(-220.0, 220.0);
                 m.vy = -150.0;
             }
+            if let Some(k) = self.stars.iter().position(|s| (s.0 - m.x).hypot(s.1 - m.y) < MARBLE_R + 26.0) {
+                let (x, y) = self.stars.remove(k);
+                m.stars += 1;
+                self.fx.push(Fx::Hit { x, y });
+                self.fx.push(Fx::Tick);
+            }
             if m.y >= FINISH {
                 self.finish(i);
             }
@@ -287,7 +385,18 @@ impl Marbles {
         };
         let mut dots: Vec<Dot> = self.pegs.iter().map(|p| dot(p.0, p.1, PEG_R * 1.6, "#a1a1a6", "")).collect();
         dots.extend(self.spinners.iter().map(|s| dot(s.x, s.y, s.len, "#1c1c1e22", "↻")));
-        dots.extend(self.bumpers.iter().map(|b| dot(b.0, b.1, BUMPER_R, "#f76b15", "")));
+        dots.extend(self.bumpers.iter().map(|b| dot(b.0, b.1, BUMPER_R, ["#f76b15", "#46a758", "#8e4ec6"][b.3 as usize], "")));
+        dots.extend(self.stars.iter().map(|s| dot(s.0, s.1, 30.0, "#ffc53d", "★")));
+        for (k, g) in self.gates.iter().enumerate() {
+            let color = if *g < 0 { "#e5484d" } else if *g > 0 { "#46a758" } else { "#8884" };
+            dots.push(dot(W / 5.0 * (k as f32 + 0.5), FINISH - 10.0, 60.0, color, &format!("{g:+}")));
+        }
+        if !aiming {
+            // Starts are out in the open now, so traps can be aimed at people.
+            dots.extend(self.marbles.iter().filter(|m| m.id != id).filter_map(|m| {
+                m.start.map(|x| dot(x, 180.0, 26.0, COLORS[m.color as usize], &m.name.chars().take(3).collect::<String>()))
+            }));
+        }
         if let Some(m) = self.marbles.iter().find(|m| m.id == id) {
             let color = COLORS[m.color as usize];
             if let Some(x) = m.start {
@@ -297,8 +406,15 @@ impl Marbles {
                 dots.push(dot(x, y, BUMPER_R, color, "you"));
             }
         }
-        Pad { w: W as u16, h: H as u16, tap_h: if aiming { 260 } else { (FINISH - 150.0) as u16 }, dots }
+        Pad { w: W as u16, h: H as u16, tap_h: if aiming { 260 } else { (FINISH - 150.0) as u16 }, dots, lines: self.ledges.iter().map(|l| [l.0 as u16, l.1 as u16, l.2 as u16, l.3 as u16]).collect() }
     }
+}
+
+/// The closest point on a ramp.
+fn nearest((x1, y1, x2, y2): (f32, f32, f32, f32), x: f32, y: f32) -> (f32, f32) {
+    let (dx, dy) = (x2 - x1, y2 - y1);
+    let t = (((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    (x1 + dx * t, y1 + dy * t)
 }
 
 /// Bounce off a fixed circle, with an extra kick for bumpers and spinners.
@@ -332,6 +448,7 @@ impl Game for Marbles {
         self.marbles.push(Marble {
             id, name: name.into(), color, colored: false, start: None, bumper: None,
             x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, place, score: 0, stuck: 0.0,
+            gadget: 0, boost: true, stars: 0, gate: 0,
         });
     }
 
@@ -339,6 +456,15 @@ impl Game for Marbles {
         let phase = self.phase;
         let Some(m) = self.marbles.iter_mut().find(|m| m.id == id) else { return };
         match (phase, action) {
+            (Phase::Bumper, Action::Choose(n)) if (GADGET..GADGET + 3).contains(n) => m.gadget = (*n - GADGET) as u8,
+            (Phase::Drop, Action::Choose(BOOST)) if m.boost && m.place.is_none() => {
+                // A kick: down, and off to one side.
+                m.boost = false;
+                m.vy = 750.0;
+                m.vx = self.rng.range(-380.0, 380.0);
+                let (x, y) = (m.x, m.y);
+                self.fx.push(Fx::Burst { x, y });
+            }
             (Phase::Color, Action::Choose(n)) if (*n as usize) < COLORS.len() => {
                 m.color = *n as u8;
                 m.colored = true;
@@ -379,7 +505,7 @@ impl Game for Marbles {
                     .marbles
                     .iter()
                     .enumerate()
-                    .filter_map(|(i, m)| m.bumper.map(|b| (b.0, b.1, i)))
+                    .filter_map(|(i, m)| m.bumper.map(|b| (b.0, b.1, i, m.gadget)))
                     .nth(self.bumpers.len());
                 if let Some(b) = next.filter(|_| self.bumpers.len() < shown) {
                     self.bumpers.push(b);
@@ -456,20 +582,26 @@ impl Game for Marbles {
                 v.pad = Some(self.pad(id, true));
             }
             Phase::Bumper => {
-                v.sub = "Tap anywhere to place your bumper".into();
+                v.sub = "Starts are revealed. Pick a trap and put it in a rival's way".into();
                 v.pad = Some(self.pad(id, false));
+                for (n, (name, desc)) in GADGETS.iter().enumerate() {
+                    v.choices.push(choice(*name, *desc, Action::Choose(GADGET + n as u32), m.gadget as usize == n));
+                }
             }
-            Phase::Reveal => v.sub = "Bumpers coming in. Watch the big screen".into(),
+            Phase::Reveal => v.sub = "Traps coming in. Watch the big screen".into(),
             Phase::Drop => {
                 v.sub = match m.place {
                     Some(p) if p != u32::MAX => format!("You finished number {p}"),
                     Some(_) => "You drop next round".into(),
                     None => "Your marble is falling".into(),
+                };
+                if m.place.is_none() && m.boost {
+                    v.choices.push(choice("Kick", "Shoot downward. Once per drop", Action::Choose(BOOST), false));
                 }
             }
             Phase::Results => {
                 v.sub = match m.place {
-                    Some(p) if p != u32::MAX => format!("You finished number {p}"),
+                    Some(p) if p != u32::MAX => format!("Number {p}, {} stars, gate {:+}", m.stars, m.gate),
                     _ => "You drop next round".into(),
                 }
             }
@@ -489,6 +621,12 @@ impl Game for Marbles {
     }
 
     fn bot_act(&mut self, id: u32) {
+        if self.phase == Phase::Drop {
+            if self.rng.f() < 0.004 {
+                self.act(id, &Action::Choose(BOOST));
+            }
+            return;
+        }
         if self.rng.f() > 0.03 {
             return;
         }
@@ -497,6 +635,8 @@ impl Game for Marbles {
             Phase::Color if !m.colored => Action::Choose(self.rng.below(COLORS.len()) as u32),
             Phase::Aim if m.start.is_none() => Action::Spot(self.rng.range(40.0, W - 40.0) as u16, 100),
             Phase::Bumper if m.bumper.is_none() => {
+                let kind = GADGET + self.rng.below(3) as u32;
+                self.act(id, &Action::Choose(kind));
                 Action::Spot(self.rng.range(50.0, W - 50.0) as u16, self.rng.range(300.0, FINISH - 150.0) as u16)
             }
             _ => return,
@@ -511,3 +651,35 @@ impl Game for Marbles {
         std::mem::take(&mut self.fx)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hugging a wall must not be a straight drop to the finish.
+    #[test]
+    fn no_free_fall_down_the_edges() {
+        for seed in 1..40u64 {
+            for x in [20u16, 40, 1560, 1580] {
+                let mut g = Marbles::new(&[(1, "A".into())], 1, false, seed * 7919);
+                g.act(1, &Action::Choose(0));
+                while g.phase != Phase::Aim {
+                    g.tick(0.05);
+                }
+                g.act(1, &Action::Spot(x, 100));
+                while g.phase != Phase::Drop {
+                    g.tick(0.05);
+                }
+                let mut widest = 0.0f32;
+                while g.phase == Phase::Drop {
+                    g.tick(0.02);
+                    let m = &g.marbles[0];
+                    widest = widest.max((m.x - x as f32).abs());
+                }
+                assert!(widest > 90.0, "seed {seed} x {x} stayed on the wall ({widest})");
+                assert!(g.clock < DROP_LIMIT, "seed {seed} x {x} got stuck");
+            }
+        }
+    }
+}
+

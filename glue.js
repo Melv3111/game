@@ -36,7 +36,7 @@ export function join_open(hostId) {
   const me = peer = newPeer(undefined);
   me.on('open', () => {
     if (peer !== me) return;
-    const conn = hostConn = me.connect(hostId, { reliable: true, serialization: 'json' });
+    const conn = hostConn = me.connect(hostId, { reliable: true });
     conn.on('open', () => hostConn === conn && tell('join-open'));
     conn.on('data', m => hostConn === conn && tell('data', '', m));
     conn.on('close', () => hostConn === conn && tell('closed'));
@@ -51,6 +51,17 @@ export function net_send(id, data) {
 }
 addEventListener('pagehide', () => peer && peer.destroy());
 addEventListener('beforeunload', e => { if (conns.size) e.preventDefault(); });
+
+// Dark unless this device picked light.
+export function dark_saved() {
+  try { return localStorage.getItem('theme') !== 'light'; } catch { return true; }
+}
+export function set_theme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#100e1a' : '#fbfaf7');
+  try { localStorage.setItem('theme', dark ? 'dark' : 'light'); } catch {}
+}
+export function buzz() { navigator.vibrate?.(25); }
 
 export function fullscreen(id) {
   const el = document.getElementById(id);

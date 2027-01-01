@@ -56,6 +56,7 @@ pub fn render(app: &mut App) {
     }
     set("status", esc(&app.status));
     help(app);
+    set("theme", if art::dark() { "Light mode".into() } else { "Dark mode".into() });
     match screen {
         Screen::Home => {
             show("joinBox", true);
@@ -169,14 +170,13 @@ fn host(app: &App) {
             String::new()
         };
         let two = if h.setup.kind == Kind::Rps {
-            format!("<label><input type=\"checkbox\" id=\"twoHands\"{}> Two-hand final</label>", if h.setup.two_hands { " checked" } else { "" })
+            format!("<label><input type=\"checkbox\" id=\"teams\"{}> Team battle</label><label><input type=\"checkbox\" id=\"twoHands\"{}> Two-hand final</label>", if h.setup.teams { " checked" } else { "" }, if h.setup.two_hands { " checked" } else { "" })
         } else {
             String::new()
         };
         let ready = h.lobby.players.iter().filter(|p| p.online).count() >= 2;
         let off = if ready { "" } else { " disabled" };
-        let bots = if super::query("bots").is_some() { "<button data-ui=\"bot:1\">Add bot</button>" } else { "" };
-        let kicks: String = h
+                let kicks: String = h
             .lobby
             .players
             .iter()
@@ -186,7 +186,7 @@ fn host(app: &App) {
             "<div class=\"tabs\">{tabs}</div><div class=\"row\">{rounds}{two}\
              <label><input type=\"checkbox\" id=\"playToo\"{}> I'm playing too</label>\
              <button data-ui=\"trial\"{off}>Trial round</button><button class=\"primary\" data-ui=\"begin\"{off}>Start {}</button></div>\
-             <div class=\"row\"><button data-ui=\"help:{n}\">How to play</button><button data-ui=\"full\">Full screen</button><button data-ui=\"mute\">{sound}</button>{bots}<button data-ui=\"home\">Close room</button><span class=\"muted code-note\">Code {}</span></div>\
+             <div class=\"row\"><button data-ui=\"help:{n}\">How to play</button><button data-ui=\"full\">Full screen</button><button data-ui=\"mute\">{sound}</button><button data-ui=\"home\">Close room</button><span class=\"muted code-note\">Code {}</span></div>\
              <details><summary>Remove a player</summary><div class=\"row\">{kicks}</div></details>",
             if h.seat.is_some() { " checked" } else { "" },
             info(h.setup.kind).name,
@@ -305,22 +305,29 @@ fn controller(app: &mut App, view: Option<View>) {
         } else {
             String::new()
         };
-        choices += &format!("<svg class=\"board-pad\" data-ui=\"pad\" viewBox=\"0 0 {} {}\" role=\"button\" aria-label=\"Tap to place\">{zone}{dots}</svg>", p.w, p.h);
+        let lines: String = p
+            .lines
+            .iter()
+            .map(|l| format!("<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#8d96a6\" stroke-width=\"24\" stroke-linecap=\"round\"/>", l[0], l[1], l[2], l[3]))
+            .collect();
+        choices += &format!("<svg class=\"board-pad\" data-ui=\"pad\" viewBox=\"0 0 {} {}\" role=\"button\" aria-label=\"Tap to place\">{zone}{lines}{dots}</svg>", p.w, p.h);
     }
-    let buttons: String = v
-        .choices
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let on = if c.on { " on" } else { "" };
-            let desc = if c.desc.is_empty() { String::new() } else { format!("<span>{}</span>", esc(&c.desc)) };
-            let bail = if c.label.contains("BAIL") { " bail" } else { "" };
-            format!("<button class=\"choice{on}{bail}\" data-ui=\"choice:{i}\"><b>{}</b>{desc}</button>", esc(&c.label))
-        })
-        .collect();
+    let mut group = String::new();
+    let mut buttons = String::new();
+    for (i, c) in v.choices.iter().enumerate() {
+        if c.group != group {
+            group = c.group.clone();
+            buttons += &format!("<h3>{}</h3>", esc(&group));
+        }
+        let on = if c.on { " on" } else { "" };
+        let desc = if c.desc.is_empty() { String::new() } else { format!("<span>{}</span>", esc(&c.desc)) };
+        let big = if c.label == "Bail" || c.label.starts_with("Unleash") || c.label == "Kick" { " bail" } else { "" };
+        buttons += &format!("<button class=\"choice{on}{big}\" data-ui=\"choice:{i}\"><b>{}</b>{desc}</button>", esc(&c.label));
+    }
     if !buttons.is_empty() {
-        // Short labels sit side by side.
-        let grid = if v.choices.len() > 4 || v.choices.iter().all(|c| c.desc.is_empty()) { "choices grid" } else { "choices" };
+        // Short labels and long lists of names sit side by side.
+        let many = v.choices.len() > 4 && v.choices.iter().all(|c| c.group.is_empty());
+        let grid = if many || v.choices.iter().all(|c| c.desc.is_empty()) { "choices grid" } else { "choices" };
         choices += &format!("<div class=\"{grid}\">{buttons}</div>");
     }
     set("padChoices", choices);
