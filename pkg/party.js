@@ -1,8 +1,9 @@
-import { fullscreen, host_open, join_open, net_send, set_theme, sfx } from '../glue.js';
+import { enter_fullscreen, fullscreen, host_open, join_open, net_send, set_theme, sfx } from '../glue.js';
 import * as import1 from "../glue.js"
 import * as import2 from "../glue.js"
 import * as import3 from "../glue.js"
 import * as import4 from "../glue.js"
+import * as import5 from "../glue.js"
 
 
 /**
@@ -130,6 +131,9 @@ function __wbg_get_imports() {
         __wbg_ellipse_1a4257482a1b5351: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8) {
             arg0.ellipse(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8 !== 0);
         }, arguments); },
+        __wbg_enter_fullscreen_f99e250f0e097cda: function(arg0, arg1) {
+            enter_fullscreen(getStringFromWasm0(arg0, arg1));
+        },
         __wbg_fillRect_acec93f43b2a9661: function(arg0, arg1, arg2, arg3, arg4) {
             arg0.fillRect(arg1, arg2, arg3, arg4);
         },
@@ -478,17 +482,17 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 113, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 100, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_87e540f093f9dad7___convert__closures_____invoke___web_sys_65534711a864ab91___features__gen_Event__Event______true_);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("KeyboardEvent")], shim_idx: 112, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("KeyboardEvent")], shim_idx: 99, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_87e540f093f9dad7___convert__closures_____invoke___web_sys_65534711a864ab91___features__gen_MouseEvent__MouseEvent______true_);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MouseEvent")], shim_idx: 112, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MouseEvent")], shim_idx: 99, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_87e540f093f9dad7___convert__closures_____invoke___web_sys_65534711a864ab91___features__gen_MouseEvent__MouseEvent______true__6);
             return ret;
         },
@@ -513,6 +517,7 @@ function __wbg_get_imports() {
         "../glue.js": import2,
         "../glue.js": import3,
         "../glue.js": import4,
+        "../glue.js": import5,
     };
 }
 

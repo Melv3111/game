@@ -69,6 +69,15 @@ export function fullscreen(id) {
   else el?.requestFullscreen?.().catch(() => {});
 }
 
+// Only works straight from a click, so call it from the Start button's handler.
+export function enter_fullscreen(id) {
+  if (!document.fullscreenElement) document.getElementById(id)?.requestFullscreen?.().catch(() => {});
+}
+
+export function leave_fullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+
 // Sounds are synthesised, so there are no files to download.
 let audio = null, muted = false, noise = null;
 const last = {};

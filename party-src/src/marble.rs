@@ -204,7 +204,7 @@ impl Marbles {
         }
         self.build_board();
         if self.double() {
-            self.fx.push(Fx::Callout("DOUBLE POINTS".into()));
+            self.fx.push(Fx::Callout("Double points".into()));
         }
         self.enter(Phase::Aim, AIM_SECS);
     }

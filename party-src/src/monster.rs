@@ -337,7 +337,7 @@ impl Royale {
         let (x, y, body, name) = (m.x, m.y, m.body as usize, m.name.clone());
         let hit = m.stats().hit * (1.0 + 0.4 * m.count(FISTS));
         self.monsters[i].charged = false;
-        self.fx.push(Fx::Callout(format!("{name}: {}", SPECIALS[body].0.to_uppercase())));
+        self.fx.push(Fx::Callout(format!("{name}: {}", SPECIALS[body].0)));
         let near = |g: &Royale, reach: f32| -> Vec<usize> {
             (0..g.monsters.len())
                 .filter(|&j| j != i && g.monsters[j].alive && (g.monsters[j].x - x).hypot(g.monsters[j].y - y) < reach)
@@ -1028,7 +1028,7 @@ impl Game for Royale {
                     let theirs: Vec<&str> = s.history[1 - side].iter().map(|&m| MOVES[m as usize].0).collect();
                     v.news = vec![
                         if theirs.is_empty() { "They have not moved yet".into() } else { format!("Their moves so far: {}", theirs.join(", ")) },
-                        if s.used_super[1 - side] { "Their SUPER is gone".into() } else { "They still have a SUPER".into() },
+                        if s.used_super[1 - side] { "Their Super is gone".into() } else { "They still have a Super".into() },
                     ];
                     if self.phase == Phase::Move {
                         for (n, (name, _, desc)) in MOVES.iter().enumerate().filter(|(n, _)| *n != SUPER as usize || !s.used_super[side]) {

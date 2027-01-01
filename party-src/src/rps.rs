@@ -10,8 +10,6 @@ pub const H: f32 = 1080.0;
 const PICK_SECS: f32 = 16.0;
 const POWER: u32 = 30;
 const SWITCH: u32 = 50;
-const HAUNT: u32 = 60;
-const PICKUP_EVERY: f32 = 4.0;
 
 /// One per round, on one of your pieces. Each round you are offered two.
 pub const POWERS: [(&str, &str); 6] = [
@@ -38,8 +36,6 @@ pub const EVENTS: [(&str, &str); 5] = [
     ("Pillars", "Obstacles block the middle"),
 ];
 pub const PILLARS: [(f32, f32, f32); 3] = [(560.0, 380.0, 80.0), (1360.0, 380.0, 80.0), (960.0, 760.0, 100.0)];
-/// Things that drop into the arena: shield, freeze everyone else, new hand.
-pub const PICKUPS: [&str; 3] = ["Shield", "Freeze", "Swap"];
 const BOUNCE_SECS: f32 = 25.0;
 const DUEL_SECS: f32 = 8.0;
 const REVEAL_SECS: f32 = 4.0;
@@ -88,7 +84,6 @@ pub struct Fighter {
     power: Option<(u8, usize)>,
     /// The one live hand switch has not been used this round.
     switch: bool,
-    haunted: bool,
     pub kos: u32,
     /// Won by taking out the crowned player: every piece starts shielded.
     bounty: bool,
@@ -110,7 +105,6 @@ pub struct Piece {
     pub joker: bool,
     /// Seconds during which it cannot be hit or hit others.
     pub safe: f32,
-    pub frozen: f32,
 }
 
 pub struct Rps {
@@ -128,10 +122,6 @@ pub struct Rps {
     pub zone: f32,
     pub teams: bool,
     pub event: u8,
-    pub pickups: Vec<(f32, f32, u8)>,
-    next_pickup: f32,
-    /// Who last grabbed a drop, and how long the big screen keeps saying so.
-    pub grabbed: (String, f32),
     pub face: Vec<u32>,
     /// How many more players may go out this round.
     quota: u32,
@@ -154,7 +144,7 @@ impl Rps {
             .map(|(id, name)| Fighter {
                 id: *id, name: name.clone(), lives: 2,
                 picks: [None; 2], spots: [None; 2], pick: None, slot: 0,
-                team: 0, offer: [0, 1], power: None, switch: true, haunted: false, kos: 0, bounty: false,
+                team: 0, offer: [0, 1], power: None, switch: true, kos: 0, bounty: false,
             })
             .collect();
         for (n, &i) in order.iter().enumerate() {
@@ -164,9 +154,6 @@ impl Rps {
             rng,
             teams: teams && players.len() > 2,
             event: 0,
-            pickups: vec![],
-            next_pickup: 0.0,
-            grabbed: (String::new(), 0.0),
             phase: Phase::Pick,
             left: PICK_SECS,
             age: 0.0,
@@ -232,7 +219,6 @@ impl Rps {
             f.slot = 0;
             f.power = None;
             f.switch = true;
-            f.haunted = false;
             let a = self.rng.below(POWERS.len());
             let b = (a + 1 + self.rng.below(POWERS.len() - 1)) % POWERS.len();
             f.offer = [a as u8, b as u8];
@@ -253,7 +239,7 @@ impl Rps {
         // The first round is plain, so everyone learns the basics.
         self.event = if self.round < 2 { 0 } else { 1 + self.rng.below(EVENTS.len() - 1) as u8 };
         if self.event > 0 {
-            self.fx.push(Fx::Callout(EVENTS[self.event as usize].0.to_uppercase()));
+            self.fx.push(Fx::Callout(EVENTS[self.event as usize].0.to_string()));
         }
         self.enter(Phase::Pick, PICK_SECS);
     }
@@ -288,7 +274,7 @@ impl Rps {
                 self.pieces.push(Piece {
                     owner: f.id, hand, x, y, vx: a.cos() * 110.0, vy: a.sin() * 110.0, dead: false,
                     shield: has(SHIELD) || f.bounty, turbo: has(TURBO), giant: has(GIANT), ghost: has(GHOST),
-                    bomb: has(BOMB), joker: has(JOKER), safe: 0.0, frozen: 0.0,
+                    bomb: has(BOMB), joker: has(JOKER), safe: 0.0,
                 });
             }
         }
@@ -296,9 +282,6 @@ impl Rps {
         self.quota = (self.alive() as u32).saturating_sub(2).div_ceil(rounds_left).max(1);
         self.carry = 0.0;
         self.zone = 0.0;
-        self.pickups.clear();
-        self.grabbed.1 = 0.0;
-        self.next_pickup = 3.0;
         for f in &mut self.fighters {
             f.bounty = false;
         }
@@ -314,10 +297,6 @@ impl Rps {
         let pillars = self.event == 4;
         for p in self.pieces.iter_mut().filter(|p| !p.dead) {
             p.safe -= dt;
-            if p.frozen > 0.0 {
-                p.frozen -= dt;
-                continue;
-            }
             let v = speed * if p.turbo { 1.8 } else { 1.0 };
             p.x += p.vx * v * dt;
             p.y += p.vy * v * dt;
@@ -354,17 +333,6 @@ impl Rps {
                 }
             }
         }
-        if age >= self.next_pickup && self.pickups.len() < 3 {
-            self.next_pickup = age + PICKUP_EVERY;
-            let x = self.rng.range(left + 120.0, W - left - 120.0);
-            let y = self.rng.range(top + 120.0, H - top - 140.0);
-            self.pickups.push((x, y, self.rng.below(PICKUPS.len()) as u8));
-            self.fx.push(Fx::Tick);
-        }
-        // Drops the arena has shrunk past are gone.
-        self.pickups.retain(|&(x, y, _)| x > left && x < W - left && y > top && y < H - top);
-        self.grabbed.1 -= dt;
-        self.collect();
         if age < 1.5 {
             return;
         }
@@ -421,33 +389,6 @@ impl Rps {
         }
     }
 
-    fn collect(&mut self) {
-        let mut taken = vec![];
-        for (k, &(x, y, kind)) in self.pickups.iter().enumerate() {
-            let hit = self.pieces.iter().position(|p| !p.dead && (p.x - x).hypot(p.y - y) < self.piece_radius(p) + 26.0);
-            if let Some(i) = hit {
-                taken.push((k, i, kind));
-            }
-        }
-        for &(k, i, kind) in taken.iter().rev() {
-            self.pickups.remove(k);
-            let owner = self.pieces[i].owner;
-            let who = self.name(owner).to_string();
-            match kind {
-                0 => self.pieces[i].shield = true,
-                1 => {
-                    for p in self.pieces.iter_mut().filter(|p| p.owner != owner) {
-                        p.frozen = 2.0;
-                    }
-                }
-                _ => self.pieces[i].hand = (self.pieces[i].hand + 1) % 3,
-            }
-            self.grabbed = (format!("{who} grabbed {}", PICKUPS[kind as usize]), 2.0);
-            let (x, y) = (self.pieces[i].x, self.pieces[i].y);
-            self.fx.push(Fx::Burst { x, y });
-        }
-    }
-
     fn kill(&mut self, piece: usize, by: u32) {
         let (x, y, owner) = (self.pieces[piece].x, self.pieces[piece].y, self.pieces[piece].owner);
         let crowned = self.crowned() == Some(owner);
@@ -495,17 +436,6 @@ impl Rps {
             for (x, y) in mine {
                 self.fx.push(Fx::Burst { x, y });
             }
-        } else if n == HAUNT && lives == 0 && !self.fighters[i].haunted {
-            let live: Vec<usize> = (0..self.pieces.len()).filter(|&k| !self.pieces[k].dead).collect();
-            if live.is_empty() {
-                return;
-            }
-            self.fighters[i].haunted = true;
-            let k = live[self.rng.below(live.len())];
-            self.pieces[k].hand = (self.pieces[k].hand + 1 + self.rng.below(2) as u8) % 3;
-            let (x, y) = (self.pieces[k].x, self.pieces[k].y);
-            let who = self.fighters[i].name.clone();
-            self.fx.push(Fx::Throw { banana: true, to: (x, y), by: who });
         }
     }
 }
@@ -707,10 +637,7 @@ impl Game for Rps {
             v.news.push("You wear the crown. Others want it".into());
         }
         if f.lives == 0 {
-            v.sub = format!("You're a ghost. {} still playing", self.alive());
-            if self.phase == Phase::Bounce && !f.haunted {
-                v.choices.push(choice("Haunt", "Change one random piece's hand. Once a round", Action::Choose(HAUNT), false));
-            }
+            v.sub = format!("You're out. {} still playing", self.alive());
             return v;
         }
         if self.phase == Phase::Bounce && f.switch {
@@ -781,7 +708,7 @@ impl Game for Rps {
         if self.phase == Phase::Bounce {
             let roll = self.rng.f();
             if roll < 0.002 {
-                let n = if self.fighters[i].lives == 0 { HAUNT } else { SWITCH + self.rng.below(3) as u32 };
+                let n = SWITCH + self.rng.below(3) as u32;
                 self.act(id, &Action::Choose(n));
             }
             return;

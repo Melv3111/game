@@ -199,7 +199,7 @@ fn host(app: &App) {
 /// The controller. Shown on phones, and under the big screen for a playing host.
 fn controller(app: &mut App, view: Option<View>) {
     let Some(v) = view else {
-        for id in ["padHead", "padTop", "padBuild", "padChoices", "padBoard", "padFoot"] {
+        for id in ["padHead", "padTop", "padFind", "padBuild", "padChoices", "padBoard", "padFoot"] {
             set(id, String::new());
         }
         return;
@@ -214,7 +214,7 @@ fn controller(app: &mut App, view: Option<View>) {
     );
     if waiting {
         set("padTop", format!("<h2>Joining room {}…</h2>", esc(&app.client.code)));
-        for id in ["padBuild", "padChoices", "padBoard", "padFoot"] {
+        for id in ["padFind", "padBuild", "padChoices", "padBoard", "padFoot"] {
             set(id, String::new());
         }
         return;
@@ -246,6 +246,16 @@ fn controller(app: &mut App, view: Option<View>) {
         )
     });
     let news: String = v.news.iter().map(|s| format!("<li>{}</li>", esc(s))).collect();
+    // Your own device only: a playing host is already looking at the big screen.
+    let find = v.find.as_ref().filter(|_| app.screen == Screen::Phone).map_or_else(String::new, |c| {
+        format!(
+            "<div class=\"find\" style=\"--mine:{}\"><i></i><span>You're this color, named <b>{}</b></span><button data-ui=\"find\">Find me</button></div>",
+            esc(c),
+            esc(&v.you),
+        )
+    });
+    // Its own region, so a changing health bar never swallows the tap.
+    set("padFind", find);
     if set(
         "padTop",
         format!("<div class=\"status-card\"{stripe}>{timer}<h2>{}</h2><p>{}</p>{big}{monster}<ul class=\"news\">{news}</ul></div>", esc(&v.title), esc(&v.sub)),

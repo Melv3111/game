@@ -60,6 +60,10 @@ pub struct Scene {
     trails: std::collections::HashMap<u32, Vec<(f64, f64)>>,
     dashes: Vec<((f64, f64), (f64, f64), f64)>,
     waves: Vec<(f64, f64, f64)>,
+    /// Where each player's own thing was drawn this frame: id, x, y, radius.
+    marks: Vec<(u32, f64, f64, f64)>,
+    /// Players who tapped "Find me": id, seconds so far, name, color.
+    spots: Vec<(u32, f64, String, String)>,
 }
 
 impl Scene {
@@ -81,6 +85,8 @@ impl Scene {
             trails: Default::default(),
             dashes: vec![],
             waves: vec![],
+            marks: vec![],
+            spots: vec![],
         }
     }
 
@@ -97,6 +103,17 @@ impl Scene {
         self.trails.clear();
         self.dashes.clear();
         self.waves.clear();
+        self.spots.clear();
+    }
+
+    /// Point this player out for a few seconds. Tapping again right away does nothing.
+    pub fn spot(&mut self, id: u32, name: &str, color: &str) -> bool {
+        if self.spots.iter().any(|s| s.0 == id && s.1 < 2.0) {
+            return false;
+        }
+        self.spots.retain(|s| s.0 != id);
+        self.spots.push((id, 0.0, name.to_string(), color.to_string()));
+        true
     }
 
     pub fn open_title(&mut self) {
@@ -232,6 +249,7 @@ impl Scene {
             p.translate(a * self.shake, b * self.shake);
             self.shake *= 0.9_f64.powf(dt * 60.0);
         }
+        self.marks.clear();
         match &host.game {
             None => self.lobby(&p, host),
             Some(Any::Rocket(g)) => self.rocket(&p, g),
@@ -244,6 +262,7 @@ impl Scene {
             p.vignette(W, H, if art::dark() { 0.45 } else { 0.18 });
         }
         self.effects(&p, dt);
+        self.spotlights(&p, dt);
         if self.intro > 0.0 {
             self.intro -= dt;
             self.title_card(&p, host);
@@ -251,6 +270,44 @@ impl Scene {
         p.restore();
         let dark = art::dark() || matches!(host.game, Some(Any::Rocket(_) | Any::Marble(_) | Any::Monster(_)));
         p.text_align("made by Mel", W - 24.0, 30.0, 26.0, if dark { "#ffffffb0" } else { "#17161c99" }, "right");
+    }
+
+    fn spotlights(&mut self, p: &P, dt: f64) {
+        for s in &mut self.spots {
+            s.1 += dt;
+        }
+        self.spots.retain(|s| s.1 < 4.0);
+        let count = self.spots.len();
+        for (n, (id, age, name, color)) in self.spots.iter().enumerate() {
+            let bounce = (self.t * 9.0).sin().abs() * 26.0;
+            for &(_, x, y, r) in self.marks.iter().filter(|m| m.0 == *id) {
+                // Off the top or bottom of the camera: point that way from the edge.
+                if !(0.0..=H).contains(&y) {
+                    let (edge, dir) = if y < 0.0 { (60.0 + bounce, -1.0) } else { (H - 60.0 - bounce, 1.0) };
+                    p.poly(&[(x, edge + 34.0 * dir), (x - 40.0, edge - 26.0 * dir), (x + 40.0, edge - 26.0 * dir)], color);
+                    p.label(name, x, edge - 58.0 * dir, 44.0, "#ffffff", INK);
+                    continue;
+                }
+                let wave = 1.0 - (age * 1.4).fract();
+                let ring = r * 1.5 + 14.0;
+                p.glow(color, 40.0);
+                p.ring(x, y, ring + wave * 110.0, color, 8.0);
+                p.ring(x, y, ring, "#ffffff", 14.0);
+                p.ring(x, y, ring + 11.0, color, 10.0);
+                p.glow("#000000", 0.0);
+                // The arrow hangs above, or sits below when there is no room.
+                let dir = if y - ring < 170.0 { -1.0 } else { 1.0 };
+                let tip = y - (ring + 22.0 + bounce) * dir;
+                p.poly(&[(x, tip), (x - 34.0, tip - 52.0 * dir), (x + 34.0, tip - 52.0 * dir)], "#ffffff");
+                p.poly(&[(x, tip - 12.0 * dir), (x - 22.0, tip - 46.0 * dir), (x + 22.0, tip - 46.0 * dir)], color);
+                p.label(name, x, tip - 86.0 * dir, 48.0, "#ffffff", INK);
+            }
+            // A name tag along the bottom, even when nothing of theirs is on screen.
+            let x = W / 2.0 + (n as f64 - (count as f64 - 1.0) / 2.0) * (W / count.max(5) as f64).min(270.0);
+            let wide = (W / count.max(5) as f64).min(270.0) - 14.0;
+            p.round_rect(x - wide / 2.0, H - 44.0, wide, 40.0, 20.0, color);
+            p.label(name, x, H - 24.0, (wide / 8.0).min(26.0), "#ffffff", INK);
+        }
     }
 
     /// The game's name slams in when it starts.
@@ -358,7 +415,7 @@ impl Scene {
             *age += dt;
             let grow = (*age * 6.0).min(1.0);
             p.alpha((2.2 - *age) * 2.0);
-            p.label(text, W / 2.0, H * 0.3, 60.0 + 60.0 * grow, "#ffd23f", INK);
+            p.label(text, W / 2.0, H * 0.18, 40.0 + 30.0 * grow, "#ffd23f", INK);
             p.alpha(1.0);
             if *age > 2.2 {
                 self.callout = None;
@@ -514,7 +571,7 @@ impl Scene {
                 p.label(&format!("{:.2}x", g.mult), W / 2.0, 200.0, 190.0 + height * 60.0, color, INK);
             }
             Phase::Boom => {
-                p.label("BOOM!", W / 2.0, 200.0, 220.0, "#ff5a36", INK);
+                p.label("Boom", W / 2.0, 200.0, 220.0, "#ff5a36", INK);
                 p.label(&format!("blew at {:.2}x", g.mult), W / 2.0, 360.0, 60.0, "#ffffff", INK);
             }
             Phase::Over => {
@@ -649,7 +706,7 @@ impl Scene {
                     let (cx, cy) = (x + 70.0 + (i % 8) as f64 * 65.0, 880.0 + (i / 8) as f64 * 34.0);
                     art::car(p, cx + shake, cy, 0.62, COLORS[(i + r * 3) % 8]);
                 }
-                let what = if jam { format!("{count} cars. JAM!") } else { format!("{count} cars") };
+                let what = if jam { format!("{count} cars. Jam") } else { format!("{count} cars") };
                 p.text(&what, x + 290.0 + shake, 1000.0, 30.0, ink);
             }
         }
@@ -685,7 +742,7 @@ impl Scene {
                     p.label(&format!("This round: {name}"), W / 2.0, 850.0, 60.0, "#ffd23f", INK);
                     p.text(what, W / 2.0, 910.0, 30.0, ink);
                 }
-                p.text(&format!("{}", g.left.max(0.0).ceil()), W / 2.0, 990.0, 120.0, ink);
+                p.text(&format!("{}", g.left.max(0.0).ceil()), W / 2.0, 975.0, 100.0, ink);
                 let alive: Vec<&rps::Fighter> = g.fighters.iter().filter(|f| f.lives > 0).collect();
                 for (i, f) in alive.iter().enumerate().take(40) {
                     let (x, y) = (260.0 + (i % 5) as f64 * 350.0, 260.0 + (i / 5) as f64 * 96.0);
@@ -695,6 +752,7 @@ impl Scene {
                         p.round_rect(x - 150.0, y - 36.0, 18.0, 72.0, 8.0, traffic::team_color(f.team));
                     }
                     p.text(&format!("{} {}", f.name, "●".repeat(f.lives as usize)), x, y, 32.0, if ready { "#ffffff" } else { ink });
+                    self.marks.push((f.id, x, y, 60.0));
                 }
             }
             Phase::Bounce | Phase::Pause => {
@@ -720,16 +778,6 @@ impl Scene {
                         p.ring(x, y, pr * 0.7, art::tone("#8f7bff88", "#ffffff"), 8.0);
                     }
                 }
-                for &(x, y, kind) in &g.pickups {
-                    let (x, y) = (x as f64, y as f64);
-                    let color = ["#3ed6ff", "#b8e8ff", "#ffb02e"][kind as usize];
-                    let beat = 30.0 + (self.t * 6.0).sin() * 4.0;
-                    p.glow(color, 30.0);
-                    p.circle(x, y, beat, color);
-                    p.glow("#000000", 0.0);
-                    p.text(["S", "F", "?"][kind as usize], x, y, 36.0, INK);
-                    p.label(rps::PICKUPS[kind as usize], x, y + 48.0, 22.0, "#ffffff", INK);
-                }
                 let crowned = g.crowned();
                 for (n, q) in g.pieces.iter().filter(|q| !q.dead).enumerate() {
                     let (x, y) = (q.x as f64, q.y as f64);
@@ -743,7 +791,7 @@ impl Scene {
                     if night {
                         p.glow(color, 22.0);
                     }
-                    p.circle(x, y, r * 1.15, if q.frozen > 0.0 { "#bfeaff" } else { "#ffffff" });
+                    p.circle(x, y, r * 1.15, "#ffffff");
                     p.glow("#000000", 0.0);
                     p.ring(x, y, r * 1.15, color, if g.teams { 9.0 } else { 5.0 });
                     p.text(HANDS[q.hand as usize], x, y + 2.0, r * 1.35, INK);
@@ -765,10 +813,8 @@ impl Scene {
                         p.poly(&[(x - 20.0, top), (x - 22.0, top - 24.0), (x - 9.0, top - 12.0), (x, top - 30.0), (x + 9.0, top - 12.0), (x + 22.0, top - 24.0), (x + 20.0, top)], "#ffd23f");
                     }
                     p.label(g.name(q.owner), x, y + r + 20.0, 22.0, ink, art::tone("#100e1c", "#ffffff"));
+                    self.marks.push((q.owner, x, y, r));
                     p.alpha(1.0);
-                }
-                if g.phase == Phase::Bounce && g.grabbed.1 > 0.0 {
-                    p.label(&g.grabbed.0, W / 2.0, H - 60.0, 40.0, "#3ed6ff", INK);
                 }
                 if g.event > 0 {
                     p.label(rps::EVENTS[g.event as usize].0, W / 2.0, 46.0, 44.0, "#ffd23f", INK);
@@ -787,7 +833,7 @@ impl Scene {
                 let shown = g.phase == Phase::Reveal && !shaking;
                 let bob = if shaking { -(g.age as f64 * PI / 0.6).sin().abs() * 90.0 } else { 0.0 };
                 let clash = if shown { ((g.age as f64 - 1.8) * 4.0).min(1.0) * 140.0 } else { 0.0 };
-                p.label("FINAL DUEL", W / 2.0, 110.0, 100.0, "#c8372d", "#ffffff");
+                p.label("Final duel", W / 2.0, 110.0, 100.0, "#c8372d", "#ffffff");
                 for (side, f) in pair.iter().enumerate().take(2) {
                     let dir = if side == 0 { 1.0 } else { -1.0 };
                     let x = if side == 0 { 470.0 } else { 1450.0 };
@@ -803,6 +849,7 @@ impl Scene {
                     };
                     let size = if g.phase == Phase::Keep { 200.0 } else { 300.0 };
                     p.text(&hand, x + clash * dir, 600.0 + bob, size, INK);
+                    self.marks.push((f.id, x, 600.0, 180.0));
                 }
                 let secs = g.left.max(0.0).ceil();
                 let word = match g.phase {
@@ -918,6 +965,7 @@ impl Scene {
             for m in &g.marbles {
                 if let Some(x) = m.start {
                     art::marble(p, x as f64, 200.0, marble::MARBLE_R as f64, COLORS[m.color as usize]);
+                    self.marks.push((m.id, x as f64 * s, (200.0 - self.cam) * s, marble::MARBLE_R as f64 * s));
                     p.label(&m.name, x as f64, 166.0, 20.0, "#ffffff", INK);
                 }
             }
@@ -935,6 +983,7 @@ impl Scene {
                 let (x, y) = (m.x as f64, m.y as f64);
                 self.trail(p, m.id, x, y, marble::MARBLE_R as f64, COLORS[m.color as usize]);
                 art::marble(p, x, y, marble::MARBLE_R as f64, COLORS[m.color as usize]);
+                self.marks.push((m.id, x * s, (y - self.cam) * s, marble::MARBLE_R as f64 * s));
                 let size = if rank < 3 { 30.0 } else { 21.0 };
                 p.label(&m.name, x, y - 34.0, size, "#ffffff", INK);
             }
@@ -952,6 +1001,10 @@ impl Scene {
         let row = (880.0 / list.len().max(1) as f64).min(44.0);
         for (i, m) in list.iter().enumerate() {
             let y = 190.0 + i as f64 * row;
+            if self.spots.iter().any(|sp| sp.0 == m.id) {
+                p.round_rect(x0 + 10.0, y - row / 2.0, W - x0 - 20.0, row, 12.0, COLORS[m.color as usize]);
+                p.ring(x0 + 34.0, y, row * 0.36, "#ffffff", 4.0);
+            }
             p.circle(x0 + 34.0, y, row * 0.3, COLORS[m.color as usize]);
             let done = match g.phase {
                 Phase::Color if m.colored => " ✓",
@@ -969,7 +1022,7 @@ impl Scene {
             Phase::Aim => p.label(&format!("Secretly pick your start  {secs}"), center, 90.0, 56.0, "#ffffff", INK),
             Phase::Bumper => p.label(&format!("Set your trap  {secs}"), center, 90.0, 56.0, "#ffffff", INK),
             Phase::Reveal => p.label("Here come the traps", center, 90.0, 56.0, "#ffd23f", INK),
-            Phase::Drop if g.slow < 1.0 => p.label("SLOW MOTION", center, 90.0, 56.0, "#ffd23f", INK),
+            Phase::Drop if g.slow < 1.0 => p.label("Slow motion", center, 90.0, 56.0, "#ffd23f", INK),
             Phase::Results => {
                 p.round_rect(center - 360.0, 160.0, 720.0, 120.0, 30.0, "#000000cc");
                 let first = g.race_order().first().map_or(String::new(), |m| m.name.clone());
@@ -1052,6 +1105,7 @@ impl Scene {
                     let y = 290.0 + ch * ((i / cols) as f64 + 0.45);
                     self.fighter(p, m, x, y, r, if i % 2 == 0 { 1.0 } else { -1.0 }, false);
                     p.label(&m.name, x, y + r * 1.55, (r * 0.45).max(20.0), "#ffffff", INK);
+                    self.marks.push((m.id, x, y, r));
                     let done = match g.phase {
                         Phase::Build => m.ready,
                         Phase::Upgrade => m.upgrades.len() as u32 >= g.round,
@@ -1120,15 +1174,21 @@ impl Scene {
                     p.round_rect(x - r, y - r * 1.75, (r * 2.0 * hp).max(6.0), 10.0, 5.0, if hp > 0.5 { "#6ee06e" } else if hp > 0.25 { "#ffd23f" } else { "#ff5a4f" });
                     let plan = if m.stance > 0 { format!(" · {}", monster::STANCES[m.stance as usize].0) } else { String::new() };
                     p.label(&format!("{}{plan}", m.name), x, y + r * 1.4, 22.0, "#ffffff", INK);
+                    self.marks.push((m.id, x, y, r));
                 }
                 p.label(&format!("Round {} · {} left", g.round, g.alive()), W / 2.0, 60.0, 48.0, "#ffffff", INK);
                 if g.age < 1.5 {
-                    p.label("FIGHT!", W / 2.0, H / 2.0, 120.0 + g.age as f64 * 90.0, "#ffd23f", INK);
+                    p.label("Fight", W / 2.0, H / 2.0, 120.0 + g.age as f64 * 90.0, "#ffd23f", INK);
                 } else if g.left <= 0.0 {
-                    p.label("SUDDEN DEATH", W / 2.0, 200.0, 60.0, "#ff5a4f", INK);
+                    p.label("Sudden death", W / 2.0, 200.0, 60.0, "#ff5a4f", INK);
                 }
             }
-            Phase::Move | Phase::Drum | Phase::Reveal => self.showdown(p, g),
+            Phase::Move | Phase::Drum | Phase::Reveal => {
+                self.showdown(p, g);
+                for (side, &id) in g.showdown.pair.iter().enumerate() {
+                    self.marks.push((id, if side == 0 { 440.0 } else { 1480.0 }, 680.0, 190.0));
+                }
+            }
             Phase::Over => {
                 let champ = g.winner.and_then(|w| g.monster(w));
                 if let Some(m) = champ {
@@ -1152,7 +1212,7 @@ impl Scene {
     fn showdown(&self, p: &P, g: &Royale) {
         use monster::Phase;
         let s = &g.showdown;
-        p.label("FINAL SHOWDOWN", W / 2.0, 220.0, 80.0, "#ffd23f", INK);
+        p.label("Final showdown", W / 2.0, 220.0, 80.0, "#ffd23f", INK);
         let revealed = g.phase == Phase::Reveal;
         for side in 0..2 {
             let Some(m) = g.monster(s.pair[side]) else { continue };
@@ -1189,7 +1249,7 @@ impl Scene {
             _ => {
                 let word = match s.last {
                     Some(side) => g.monster(s.pair[side]).map_or(String::new(), |m| format!("{} lands it", m.name)),
-                    None => "CLASH!".into(),
+                    None => "Clash".into(),
                 };
                 p.label(&word, W / 2.0, 1040.0, 60.0, "#ffd23f", INK);
             }

@@ -93,13 +93,12 @@ pub const GAMES: [Info; 5] = [
             "A beaten piece is gone. Lose both and you're out.",
             "Each round, put one power on a piece: Shield, Turbo, Giant, Ghost, Bomb or Joker.",
             "While pieces move, you can switch your hand once. Watch the big screen and time it.",
-            "Touch a drop in the arena to get a shield, freeze everyone else, or swap hands.",
             "From round 2, each round has a twist: Reverse, Frenzy, Big heads or Pillars.",
             "Most knockouts wears the crown. Take it down and your next pieces start shielded.",
-            "Out? Haunt the arena and change a random piece's hand once a round.",
             "Team battle: teammates can't hurt each other. Last team standing wins.",
             "Only a few players can go out each round, and the arena shrinks.",
             "The last two duel face to face.",
+            "Lost yourself? Tap Find me on your phone and the big screen points at you.",
         ],
     },
     Info {
@@ -112,6 +111,7 @@ pub const GAMES: [Info; 5] = [
             "Grab stars for 5 points. The gate you finish through adds or takes points.",
             "Marbles fall past pegs and spinners. Finish earlier, get more points.",
             "The last round is worth double.",
+            "Lost yourself? Tap Find me on your phone and the big screen points at you.",
         ],
     },
     Info {
@@ -126,6 +126,7 @@ pub const GAMES: [Info; 5] = [
             "Knocked out? Back a survivor, then feed them a snack or throw a banana peel at a rival.",
             "The last two become giants. Smash beats Grab, Grab beats Block, Block beats Smash. One Super each beats all three.",
             "Four hits wins.",
+            "Lost yourself? Tap Find me on your phone and the big screen points at you.",
         ],
     },
 ];

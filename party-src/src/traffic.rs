@@ -143,7 +143,7 @@ impl Traffic {
         }
         for r in 0..3 {
             if self.jammed[r] {
-                self.fx.push(Fx::Callout(format!("{} JAM!", ROADS[r].0.to_uppercase())));
+                self.fx.push(Fx::Callout(format!("{} jam", ROADS[r].0)));
             }
         }
         self.fx.push(Fx::Drumroll);

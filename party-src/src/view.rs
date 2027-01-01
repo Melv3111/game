@@ -14,6 +14,8 @@ pub enum Action {
     Choose(u32),
     /// A tap on the phone's board, in board units.
     Spot(u16, u16),
+    /// "Find me": point this player out on the big screen.
+    Find,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -49,6 +51,8 @@ pub struct View {
     pub news: Vec<String>,
     /// Your name in the standings.
     pub you: String,
+    /// Set while the big screen can point you out: the color you have there.
+    pub find: Option<String>,
     /// Standings: name and a short status.
     pub board: Vec<(String, String)>,
 }

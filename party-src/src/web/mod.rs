@@ -4,7 +4,7 @@ mod scene;
 mod ui;
 
 use crate::any::{Any, Setup};
-use crate::game::{info, Fx, GAMES};
+use crate::game::{info, Fx, COLORS, GAMES};
 use crate::lobby::Lobby;
 use crate::view::{Action, ToHost, ToPhone, View};
 use std::cell::RefCell;
@@ -20,6 +20,8 @@ extern "C" {
     fn net_close();
     fn sfx(name: &str);
     fn fullscreen(id: &str);
+    fn leave_fullscreen();
+    fn enter_fullscreen(id: &str);
     fn toggle_mute() -> bool;
     fn dark_saved() -> bool;
     fn set_theme(dark: bool);
@@ -86,6 +88,10 @@ pub struct App {
     pub scene: scene::Scene,
     last: f64,
     next_ui: f64,
+    /// A game is on and has no winner yet.
+    playing: bool,
+    /// When to drop out of full screen after a game.
+    leave_full: Option<f64>,
 }
 
 thread_local! {
@@ -160,6 +166,8 @@ pub fn start() {
         scene: scene::Scene::new(),
         last: now(),
         next_ui: 0.0,
+        playing: false,
+        leave_full: None,
     };
     let night = dark_saved();
     art::set_dark(night);
@@ -324,6 +332,10 @@ fn command(app: &mut App, cmd: &str, at: (f64, f64)) {
         }
         "color" => app.draft.color = n as u8,
         "body" => app.draft.body = n as u8,
+        "find" => {
+            buzz();
+            send(app, Action::Find);
+        }
         "ready" => {
             let d = &app.draft;
             let action = Action::Build { color: d.color, body: d.body, name: d.name.clone() };
@@ -413,6 +425,10 @@ fn begin(app: &mut App, trial: bool) {
     h.game = Some(Any::new(h.setup, &players, seed()));
     app.scene.reset();
     app.scene.open_title();
+    // A host who is also playing needs the controller under the screen.
+    if h.seat.is_none() {
+        enter_fullscreen("stage");
+    }
 }
 
 fn leave(app: &mut App) {
@@ -445,6 +461,21 @@ fn token() -> String {
     t
 }
 
+/// The color a player has on the big screen, while they have something to point at.
+fn find_color(game: &Any, id: u32) -> Option<&'static str> {
+    if game.game().over() {
+        return None;
+    }
+    match game {
+        Any::Rps(g) => g.fighters.iter().find(|f| f.id == id && f.lives > 0).map(|f| {
+            if g.teams { crate::traffic::team_color(f.team) } else { COLORS[id as usize % 8] }
+        }),
+        Any::Marble(g) => g.marbles.iter().find(|m| m.id == id).map(|m| COLORS[m.color as usize]),
+        Any::Monster(g) => g.monster(id).filter(|m| m.alive).map(|m| COLORS[m.color as usize]),
+        _ => None,
+    }
+}
+
 fn view_for(h: &Host, id: u32) -> View {
     let n = GAMES.iter().position(|g| g.kind == h.setup.kind).unwrap_or(0);
     let mut v = match &h.game {
@@ -458,6 +489,7 @@ fn view_for(h: &Host, id: u32) -> View {
         },
     };
     v.game = n as u8;
+    v.find = h.game.as_ref().and_then(|g| find_color(g, id)).map(String::from);
     v.you = match &h.game {
         Some(Any::Monster(g)) => g.monster(id).map(|m| m.name.clone()),
         Some(Any::Traffic(g)) => g.drivers.iter().find(|d| d.id == id).map(|d| format!("{} team", crate::traffic::TEAM_NAMES[d.team])),
@@ -596,6 +628,17 @@ fn from_phone(app: &mut App, conn: &str, data: &str) {
             push_views(h);
             sfx("pop");
         }
+        Ok(ToHost::Act(Action::Find)) => {
+            let (Some(&id), Some(g)) = (h.conns.get(conn), h.game.as_ref()) else { return };
+            let Some(color) = find_color(g, id) else { return };
+            let name = match g {
+                Any::Monster(g) => g.monster(id).map(|m| m.name.clone()),
+                _ => h.lobby.players.iter().find(|p| p.id == id).map(|p| p.name.clone()),
+            };
+            if app.scene.spot(id, &name.unwrap_or_default(), color) {
+                sfx("pop");
+            }
+        }
         Ok(ToHost::Act(action)) => {
             if let (Some(&id), Some(g)) = (h.conns.get(conn), h.game.as_mut()) {
                 g.game_mut().act(id, &action);
@@ -698,6 +741,22 @@ pub fn frame() {
             } else if t - c.heard > 15000.0 && c.retry_at == 0.0 {
                 lost(app, "Lost the host. Trying again…");
             }
+        }
+        // Out of full screen after every game: a few seconds after a winner, so the
+        // podium is still seen big, or at once if the host ends the game.
+        let game = app.host.as_ref().and_then(|h| h.game.as_ref());
+        let playing = game.is_some_and(|g| !g.game().over());
+        if playing {
+            app.leave_full = None;
+        } else if app.playing {
+            app.leave_full = Some(if game.is_some() { t + 6000.0 } else { t });
+        } else if game.is_none() && app.leave_full.is_some() {
+            app.leave_full = Some(t);
+        }
+        app.playing = playing;
+        if app.leave_full.is_some_and(|at| t >= at) {
+            app.leave_full = None;
+            leave_fullscreen();
         }
         app.scene.draw(app.screen, app.host.as_ref(), dt);
         if t >= app.next_ui {

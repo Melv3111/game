@@ -409,7 +409,7 @@ pub fn covers() {
                         car(&p, 520.0 - k as f64 * 88.0 - i as f64 * 70.0, y + 30.0, 1.0, COLORS[(i * 3 + k) % 8]);
                     }
                 }
-                p.label("JAM!", 320.0, 50.0, 52.0, "#ffd23f", INK);
+                p.label("Jam", 320.0, 50.0, 52.0, "#ffd23f", INK);
             }
             "rps" => {
                 p.rect(0.0, 0.0, 640.0, 320.0, tone("#14121f", PAPER));
