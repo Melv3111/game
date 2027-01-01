@@ -1,0 +1,693 @@
+//! The browser side: hosting, joining, and the loop that runs the game.
+mod art;
+mod scene;
+mod ui;
+
+use crate::any::{Any, Setup};
+use crate::game::{info, Fx, GAMES};
+use crate::lobby::Lobby;
+use crate::view::{Action, ToHost, ToPhone, View};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+
+#[wasm_bindgen(raw_module = "../glue.js")]
+extern "C" {
+    fn host_open(id: &str);
+    fn join_open(host: &str);
+    fn net_send(conn: &str, data: &str);
+    fn net_close();
+    fn sfx(name: &str);
+    fn fullscreen(id: &str);
+    fn toggle_mute() -> bool;
+}
+
+const PREFIX: &str = "mel-games-v1-";
+
+#[derive(PartialEq, Clone, Copy)]
+pub enum Screen {
+    /// The picker with every game.
+    Home,
+    /// One game's page, before hosting it.
+    About(usize),
+    Host,
+    Phone,
+}
+
+pub struct Host {
+    pub code: String,
+    pub open: bool,
+    pub lobby: Lobby,
+    /// connection id -> player id
+    pub conns: HashMap<String, u32>,
+    /// Last view sent to each player, so phones only hear about changes.
+    sent: HashMap<u32, String>,
+    pub setup: Setup,
+    pub game: Option<Any>,
+    /// The host's own seat, if they are playing too.
+    pub seat: Option<u32>,
+    tries: u32,
+    next_push: f64,
+    next_ping: f64,
+}
+
+#[derive(Default)]
+pub struct Client {
+    pub code: String,
+    pub name: String,
+    pub joined: bool,
+    pub view: View,
+    /// When the countdown in `view` ends.
+    pub deadline: f64,
+    heard: f64,
+    retry_at: f64,
+    retries: u32,
+}
+
+/// What the player has chosen in the monster form but not sent yet.
+pub struct Draft {
+    pub color: u8,
+    pub body: u8,
+    pub name: String,
+}
+
+pub struct App {
+    pub screen: Screen,
+    pub host: Option<Host>,
+    pub client: Client,
+    pub draft: Draft,
+    pub help: Option<usize>,
+    pub status: String,
+    pub muted: bool,
+    pub scene: scene::Scene,
+    last: f64,
+    next_ui: f64,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+fn with_app(f: impl FnOnce(&mut App)) {
+    APP.with(|a| {
+        if let Ok(mut a) = a.try_borrow_mut() {
+            if let Some(app) = a.as_mut() {
+                f(app);
+            }
+        }
+    });
+}
+
+pub fn window() -> web_sys::Window {
+    web_sys::window().expect("a browser window")
+}
+pub fn document() -> web_sys::Document {
+    window().document().expect("a document")
+}
+pub fn now() -> f64 {
+    window().performance().map_or(0.0, |p| p.now())
+}
+fn random() -> f64 {
+    js_sys::Math::random()
+}
+fn seed() -> u64 {
+    (random() * 9e15) as u64 ^ (js_sys::Date::now() as u64)
+}
+
+fn store(key: &str) -> String {
+    window().session_storage().ok().flatten().and_then(|s| s.get_item(key).ok().flatten()).unwrap_or_default()
+}
+fn keep(key: &str, value: &str) {
+    if let Some(s) = window().session_storage().ok().flatten() {
+        let _ = s.set_item(key, value);
+    }
+}
+
+fn query(name: &str) -> Option<String> {
+    let search = window().location().search().ok()?;
+    search.trim_start_matches('?').split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        (k == name).then(|| v.to_string())
+    })
+}
+
+/// The address people type to join.
+pub fn site() -> String {
+    let l = window().location();
+    let path = l.pathname().unwrap_or_default().replace("index.html", "");
+    format!("{}{}", l.host().unwrap_or_default(), path.trim_end_matches('/'))
+}
+
+pub fn join_url(code: &str) -> String {
+    let l = window().location();
+    format!("{}{}?code={code}", l.origin().unwrap_or_default(), l.pathname().unwrap_or_default())
+}
+
+#[wasm_bindgen]
+pub fn start() {
+    let mut app = App {
+        screen: Screen::Home,
+        host: None,
+        client: Client::default(),
+        draft: Draft { color: (random() * 8.0) as u8, body: (random() * 3.0) as u8, name: String::new() },
+        help: None,
+        status: String::new(),
+        muted: false,
+        scene: scene::Scene::new(),
+        last: now(),
+        next_ui: 0.0,
+    };
+    // A reload in the middle of a party goes straight back in.
+    let (code, name) = (store("code"), store("name"));
+    let scanned = query("code").filter(|c| c.len() == 4 && c.bytes().all(|b| b.is_ascii_digit()));
+    app.client.code = scanned.clone().unwrap_or_default();
+    app.client.name = name.clone();
+    if !code.is_empty() && !name.is_empty() && scanned.map_or(true, |c| c == code) {
+        app.client.code = code;
+        app.screen = Screen::Phone;
+        connect(&mut app);
+    }
+    ui::render(&mut app);
+    APP.with(|a| *a.borrow_mut() = Some(app));
+    listen();
+}
+
+fn listen() {
+    let click = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(|e: web_sys::MouseEvent| {
+        let Some(el) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
+        let Ok(Some(el)) = el.closest("[data-ui]") else { return };
+        let cmd = el.get_attribute("data-ui").unwrap_or_default();
+        let rect = el.get_bounding_client_rect();
+        let at = (
+            (e.client_x() as f64 - rect.left()) / rect.width().max(1.0),
+            (e.client_y() as f64 - rect.top()) / rect.height().max(1.0),
+        );
+        with_app(|app| {
+            command(app, &cmd, at);
+            ui::render(app);
+        });
+    });
+    let _ = document().add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
+    click.forget();
+
+    let input = Closure::<dyn FnMut(web_sys::Event)>::new(|e: web_sys::Event| {
+        let Some(el) = e.target() else { return };
+        with_app(|app| {
+            if let Some(i) = el.dyn_ref::<web_sys::HtmlInputElement>() {
+                match i.id().as_str() {
+                    "name" => app.client.name = i.value(),
+                    "code" => app.client.code = i.value(),
+                    "monsterName" => app.draft.name = i.value(),
+                    "playToo" => set_playing(app, i.checked()),
+                    "twoHands" => {
+                        if let Some(h) = app.host.as_mut() {
+                            h.setup.two_hands = i.checked();
+                        }
+                    }
+                    _ => {}
+                }
+            } else if let Some(s) = el.dyn_ref::<web_sys::HtmlSelectElement>() {
+                if let (Some(h), "rounds") = (app.host.as_mut(), s.id().as_str()) {
+                    h.setup.rounds = s.value().parse().unwrap_or(5);
+                }
+            }
+            ui::render(app);
+        });
+    });
+    let _ = document().add_event_listener_with_callback("input", input.as_ref().unchecked_ref());
+    input.forget();
+
+    let key = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(|e: web_sys::KeyboardEvent| {
+        with_app(|app| {
+            match e.key().as_str() {
+                "Escape" => app.help = None,
+                "Enter" if matches!(app.screen, Screen::Home | Screen::About(_)) => command(app, "join", (0.0, 0.0)),
+                _ => return,
+            }
+            ui::render(app);
+        });
+    });
+    let _ = document().add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref());
+    key.forget();
+}
+
+/// One click on anything with `data-ui="verb:argument"`.
+fn command(app: &mut App, cmd: &str, at: (f64, f64)) {
+    let (verb, arg) = cmd.split_once(':').unwrap_or((cmd, ""));
+    let n: usize = arg.parse().unwrap_or(0);
+    match verb {
+        "home" => {
+            if app.screen == Screen::Host || app.screen == Screen::Phone {
+                leave(app);
+            }
+            app.screen = Screen::Home;
+            app.status.clear();
+        }
+        "about" if n < GAMES.len() => app.screen = Screen::About(n),
+        "help" => app.help = Some(n.min(GAMES.len() - 1)),
+        "close" => app.help = None,
+        "mute" => app.muted = toggle_mute(),
+        "host" => start_hosting(app, n.min(GAMES.len() - 1)),
+        "join" => {
+            let code = app.client.code.trim().to_string();
+            if code.len() != 4 || !code.bytes().all(|b| b.is_ascii_digit()) {
+                app.status = "Type the 4-digit code from the big screen".into();
+            } else if app.client.name.trim().is_empty() {
+                app.status = "Type your name first".into();
+            } else {
+                app.client.code = code;
+                app.client.retries = 0;
+                app.screen = Screen::Phone;
+                connect(app);
+            }
+        }
+        "game" => {
+            if let Some(h) = app.host.as_mut().filter(|h| h.game.is_none()) {
+                if let Some(g) = GAMES.get(n) {
+                    h.setup.kind = g.kind;
+                    h.setup.rounds = g.rounds;
+                }
+            }
+        }
+        "begin" | "trial" => begin(app, verb == "trial"),
+        "skip" => {
+            if let Some(g) = app.host.as_mut().and_then(|h| h.game.as_mut()) {
+                g.game_mut().skip();
+            }
+        }
+        "lobby" => {
+            if let Some(h) = app.host.as_mut() {
+                h.game = None;
+            }
+            app.scene.reset();
+        }
+        "full" => fullscreen("stage"),
+        "bot" => {
+            if let Some(h) = app.host.as_mut() {
+                for _ in 0..n.max(1) {
+                    h.lobby.add_bot();
+                }
+            }
+        }
+        "kick" => {
+            if let Some(h) = app.host.as_mut() {
+                h.lobby.remove(n as u32);
+            }
+        }
+        // Buttons from the current phone view.
+        "choice" => {
+            if let Some(c) = current_view(app).and_then(|v| v.choices.get(n).cloned()) {
+                send(app, c.action);
+                sfx("pop");
+            }
+        }
+        "pad" => {
+            if let Some(p) = current_view(app).and_then(|v| v.pad) {
+                let x = (at.0 * p.w as f64).clamp(0.0, p.w as f64);
+                let y = (at.1 * p.h as f64).clamp(0.0, p.h as f64);
+                if y <= p.tap_h as f64 {
+                    send(app, Action::Spot(x as u16, y as u16));
+                    sfx("pop");
+                }
+            }
+        }
+        "color" => app.draft.color = n as u8,
+        "body" => app.draft.body = n as u8,
+        "ready" => {
+            let d = &app.draft;
+            let action = Action::Build { color: d.color, body: d.body, name: d.name.clone() };
+            send(app, action);
+        }
+        _ => {}
+    }
+}
+
+/// The view this device is playing from, whether it is a phone or a playing host.
+pub fn current_view(app: &App) -> Option<View> {
+    match app.screen {
+        Screen::Phone => Some(app.client.view.clone()),
+        Screen::Host => {
+            let h = app.host.as_ref()?;
+            Some(view_for(h, h.seat?))
+        }
+        _ => None,
+    }
+}
+
+fn send(app: &mut App, action: Action) {
+    if app.screen == Screen::Host {
+        if let Some(h) = app.host.as_mut() {
+            if let (Some(seat), Some(g)) = (h.seat, h.game.as_mut()) {
+                g.game_mut().act(seat, &action);
+            }
+        }
+    } else if let Ok(s) = serde_json::to_string(&ToHost::Act(action)) {
+        net_send("", &s);
+    }
+}
+
+fn start_hosting(app: &mut App, n: usize) {
+    let code = format!("{}", 1000 + (random() * 9000.0) as u32);
+    let g = &GAMES[n];
+    app.host = Some(Host {
+        code: code.clone(),
+        open: false,
+        lobby: Lobby::default(),
+        conns: HashMap::new(),
+        sent: HashMap::new(),
+        setup: Setup { kind: g.kind, rounds: g.rounds, trial: false, two_hands: false },
+        game: None,
+        seat: None,
+        tries: 0,
+        next_push: 0.0,
+        next_ping: 0.0,
+    });
+    app.screen = Screen::Host;
+    app.status = "Creating your room…".into();
+    app.scene.reset();
+    host_open(&format!("{PREFIX}{code}"));
+}
+
+fn set_playing(app: &mut App, on: bool) {
+    let name = app.client.name.clone();
+    let Some(h) = app.host.as_mut() else { return };
+    match (on, h.seat) {
+        (true, None) => {
+            let name = if name.trim().is_empty() { "Host".to_string() } else { name };
+            if let Some(id) = h.lobby.join(&name, "host-seat") {
+                h.seat = Some(id);
+                let name = h.lobby.players.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
+                if let Some(g) = h.game.as_mut() {
+                    g.game_mut().join(id, &name);
+                }
+            }
+        }
+        (false, Some(id)) => {
+            h.lobby.remove(id);
+            h.seat = None;
+        }
+        _ => {}
+    }
+}
+
+fn begin(app: &mut App, trial: bool) {
+    let Some(h) = app.host.as_mut() else { return };
+    // People who closed the page do not play.
+    h.lobby.players.retain(|p| p.online);
+    if h.lobby.players.len() < 2 {
+        return;
+    }
+    let players: Vec<(u32, String)> = h.lobby.players.iter().map(|p| (p.id, p.name.clone())).collect();
+    h.setup.trial = trial;
+    h.game = Some(Any::new(h.setup, &players, seed()));
+    app.scene.reset();
+}
+
+fn leave(app: &mut App) {
+    net_close();
+    app.host = None;
+    app.client.joined = false;
+    app.client.view = View::default();
+    keep("code", "");
+    app.scene.reset();
+}
+
+fn connect(app: &mut App) {
+    let c = &mut app.client;
+    c.name = crate::lobby::clean_name(&c.name);
+    c.joined = false;
+    c.heard = now();
+    c.retry_at = 0.0;
+    keep("code", &c.code);
+    keep("name", &c.name);
+    app.status = "Joining…".into();
+    join_open(&format!("{PREFIX}{}", c.code));
+}
+
+fn token() -> String {
+    let mut t = store("token");
+    if t.is_empty() {
+        t = format!("{:x}{:x}", seed(), seed());
+        keep("token", &t);
+    }
+    t
+}
+
+fn view_for(h: &Host, id: u32) -> View {
+    let n = GAMES.iter().position(|g| g.kind == h.setup.kind).unwrap_or(0);
+    let mut v = match &h.game {
+        Some(g) => g.game().view(id),
+        None => View {
+            title: "You're in".into(),
+            sub: format!("Waiting for the host to start {}", info(h.setup.kind).name),
+            big: h.lobby.players.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default(),
+            board: h.lobby.players.iter().map(|p| (p.name.clone(), if p.online { "ready".into() } else { "away".into() })).collect(),
+            ..View::default()
+        },
+    };
+    v.game = n as u8;
+    v.you = match &h.game {
+        Some(Any::Monster(g)) => g.monster(id).map(|m| m.name.clone()),
+        Some(Any::Traffic(g)) => g.drivers.iter().find(|d| d.id == id).map(|d| format!("{} team", crate::traffic::TEAM_NAMES[d.team])),
+        _ => h.lobby.players.iter().find(|p| p.id == id).map(|p| p.name.clone()),
+    }
+    .unwrap_or_default();
+    v
+}
+
+/// Send each phone its view if anything on it changed.
+fn push_views(h: &mut Host) {
+    for (conn, &id) in &h.conns {
+        let v = view_for(h, id);
+        // The countdown ticks on the phone, so it alone is not news unless it jumps.
+        let bucket = v.secs;
+        let mut same = v.clone();
+        same.secs = 0;
+        let key = serde_json::to_string(&(&same, bucket > 0)).unwrap_or_default();
+        if h.sent.get(&id) != Some(&key) {
+            if let Ok(s) = serde_json::to_string(&ToPhone::View(Box::new(v))) {
+                net_send(conn, &s);
+                h.sent.insert(id, key);
+            }
+        }
+    }
+}
+
+/// Everything the network tells us. `a` is a connection or error name, `data` a message.
+#[wasm_bindgen]
+pub fn net_event(kind: &str, a: &str, data: &str) {
+    with_app(|app| {
+        match kind {
+            "host-open" => {
+                if let Some(h) = app.host.as_mut() {
+                    h.open = true;
+                    app.status.clear();
+                    let bots = query("bots").and_then(|b| b.parse::<usize>().ok()).unwrap_or(0);
+                    for _ in h.lobby.players.iter().filter(|p| p.bot).count()..bots.min(crate::lobby::MAX_PLAYERS) {
+                        h.lobby.add_bot();
+                    }
+                }
+            }
+            "host-error" => host_error(app, a),
+            "conn-data" => from_phone(app, a, data),
+            "conn-close" => {
+                if let Some(h) = app.host.as_mut() {
+                    if let Some(id) = h.conns.remove(a) {
+                        // A newer connection may already hold this seat.
+                        if !h.conns.values().any(|&v| v == id) {
+                            h.lobby.set_offline(id);
+                        }
+                    }
+                }
+            }
+            "join-open" => {
+                let hello = ToHost::Hello { name: app.client.name.clone(), token: token() };
+                if let Ok(s) = serde_json::to_string(&hello) {
+                    net_send("", &s);
+                }
+            }
+            "data" => from_host(app, data),
+            "closed" => lost(app, "Lost the host. Trying again…"),
+            "join-error" => lost(
+                app,
+                if a == "peer-unavailable" { "No room with that code" } else { "Connection problem. Trying again…" },
+            ),
+            _ => {}
+        }
+        ui::render(app);
+    });
+}
+
+fn host_error(app: &mut App, error: &str) {
+    let Some(h) = app.host.as_mut() else { return };
+    if h.open {
+        return;
+    }
+    // Someone else has this code: pick another.
+    if error == "unavailable-id" && h.tries < 5 {
+        h.tries += 1;
+        h.code = format!("{}", 1000 + (random() * 9000.0) as u32);
+        host_open(&format!("{PREFIX}{}", h.code));
+    } else {
+        app.status = format!("Can't reach the connection server ({error}). Check the internet and try again");
+    }
+}
+
+fn from_phone(app: &mut App, conn: &str, data: &str) {
+    let Some(h) = app.host.as_mut() else { return };
+    if data.len() > 600 {
+        return;
+    }
+    match serde_json::from_str::<ToHost>(data) {
+        Ok(ToHost::Hello { name, token }) => {
+            if token == "host-seat" {
+                return;
+            }
+            let Some(id) = h.lobby.join(&name, &token) else {
+                if let Ok(s) = serde_json::to_string(&ToPhone::Full) {
+                    net_send(conn, &s);
+                }
+                return;
+            };
+            h.conns.retain(|_, &mut v| v != id);
+            h.conns.insert(conn.to_string(), id);
+            h.sent.remove(&id);
+            let name = h.lobby.players.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
+            if let Some(g) = h.game.as_mut() {
+                g.game_mut().join(id, &name);
+            }
+            if let Ok(s) = serde_json::to_string(&ToPhone::Welcome) {
+                net_send(conn, &s);
+            }
+            push_views(h);
+            sfx("pop");
+        }
+        Ok(ToHost::Act(action)) => {
+            if let (Some(&id), Some(g)) = (h.conns.get(conn), h.game.as_mut()) {
+                g.game_mut().act(id, &action);
+                push_views(h);
+            }
+        }
+        Err(_) => {}
+    }
+}
+
+fn from_host(app: &mut App, data: &str) {
+    let c = &mut app.client;
+    c.heard = now();
+    match serde_json::from_str::<ToPhone>(data) {
+        Ok(ToPhone::Welcome) => {
+            c.joined = true;
+            c.retries = 0;
+            app.status.clear();
+        }
+        Ok(ToPhone::Full) => {
+            app.status = "The room is full".into();
+            leave(app);
+            app.screen = Screen::Home;
+        }
+        Ok(ToPhone::View(v)) => {
+            // Buzz when it is your turn to do something.
+            if v.title != c.view.title && (!v.choices.is_empty() || v.pad.is_some() || v.build) {
+                sfx("turn");
+            }
+            c.deadline = now() + v.secs as f64 * 1000.0;
+            c.view = *v;
+        }
+        _ => {}
+    }
+}
+
+fn lost(app: &mut App, why: &str) {
+    if app.screen != Screen::Phone {
+        return;
+    }
+    app.client.joined = false;
+    app.client.retries += 1;
+    app.status = why.into();
+    // A wrong code goes straight back to the form.
+    let never_in = app.client.view == View::default();
+    if never_in && (why.starts_with("No room") || app.client.retries >= 2) || app.client.retries > 8 {
+        net_close();
+        keep("code", "");
+        app.screen = Screen::Home;
+        app.client.view = View::default();
+        app.status = format!("{}. Check the code and try again", why.trim_end_matches(" Trying again…"));
+    } else {
+        app.client.retry_at = now() + 2000.0;
+    }
+}
+
+/// Called every animation frame, and a few times a second when the tab is hidden.
+#[wasm_bindgen]
+pub fn frame() {
+    with_app(|app| {
+        let t = now();
+        let dt = ((t - app.last) / 1000.0).clamp(0.0, 1.0) as f32;
+        app.last = t;
+        if let Some(h) = app.host.as_mut() {
+            if let Some(g) = h.game.as_mut() {
+                let bots: Vec<u32> = h.lobby.players.iter().filter(|p| p.bot).map(|p| p.id).collect();
+                let mut left = dt;
+                while left > 0.0 {
+                    let step = left.min(0.05);
+                    left -= step;
+                    for &id in &bots {
+                        g.game_mut().bot_act(id);
+                    }
+                    g.game_mut().tick(step);
+                }
+                for fx in g.game_mut().take_fx() {
+                    if let Some(sound) = sound_of(&fx) {
+                        sfx(sound);
+                    }
+                    app.scene.fx(&fx, g);
+                }
+            }
+            if t >= h.next_push {
+                h.next_push = t + 200.0;
+                push_views(h);
+            }
+            if t >= h.next_ping {
+                h.next_ping = t + 3000.0;
+                if let Ok(s) = serde_json::to_string(&ToPhone::Ping) {
+                    for conn in h.conns.keys() {
+                        net_send(conn, &s);
+                    }
+                }
+            }
+        }
+        if app.screen == Screen::Phone {
+            let c = &mut app.client;
+            if c.retry_at > 0.0 && t >= c.retry_at {
+                connect(app);
+            } else if t - c.heard > 15000.0 && c.retry_at == 0.0 {
+                lost(app, "Lost the host. Trying again…");
+            }
+        }
+        app.scene.draw(app.screen, app.host.as_ref(), dt);
+        if t >= app.next_ui {
+            app.next_ui = t + 150.0;
+            ui::render(app);
+        }
+    });
+}
+
+fn sound_of(fx: &Fx) -> Option<&'static str> {
+    Some(match fx {
+        Fx::Hit { .. } => "hit",
+        Fx::Dodge { .. } => return None,
+        Fx::Fire { .. } => "fire",
+        Fx::Boom { .. } => "boom",
+        Fx::Out { .. } => "out",
+        Fx::Throw { .. } => "whoosh",
+        Fx::Callout(_) => "callout",
+        Fx::Chute { .. } => "whoosh",
+        Fx::Tick => "tick",
+        Fx::Drumroll => "drumroll",
+        Fx::Clash => "clash",
+        Fx::Fanfare => "fanfare",
+    })
+}
+
