@@ -627,8 +627,8 @@ impl Scene {
         let waiting = super::waiting_on(host);
         let status = if waiting == 0 { format!("{} in, all ready", players.len()) } else { format!("{} in · {waiting} still to press Ready", players.len()) };
         p.text_align(&status, 80.0, 782.0, 44.0, ink, "left");
-        let teamed = host.setup.kind == crate::game::Kind::Traffic && players.len() >= 2;
-        let count = traffic::team_count(players.iter().filter(|p| p.online).count());
+        let teams = super::lobby_teams(host).filter(|_| players.len() >= 2);
+        let (teamed, count) = (teams.is_some(), teams.unwrap_or(1));
         let cols = if teamed { count } else { 10 };
         let mut filled = vec![0usize; cols];
         for (i, pl) in players.iter().enumerate().take(40) {
@@ -658,6 +658,7 @@ impl Scene {
                 p.text("✓", x + width - 16.0, y + 3.0, 18.0, "#ffffff");
             }
         }
+        p.alpha(1.0);
         if teamed {
             for t in 0..count {
                 p.text_align(TEAM_NAMES[t], 80.0 + t as f64 * (W - 160.0) / count as f64, 836.0, 30.0, traffic::team_color(t), "left");

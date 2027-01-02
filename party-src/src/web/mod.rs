@@ -528,13 +528,23 @@ fn begin(app: &mut App, trial: bool) {
     let players: Vec<(u32, String)> = h.lobby.players.iter().map(|p| (p.id, p.name.clone())).collect();
     h.setup.trial = trial;
     let mut game = Any::new(h.setup, &players, seed());
-    if let Any::Traffic(t) = &mut game {
-        // Keep the teams everyone saw in the lobby.
-        for d in &mut t.drivers {
-            if let Some(&team) = h.teams.get(&d.id) {
-                d.team = team;
+    // Keep the teams everyone saw in the lobby.
+    match &mut game {
+        Any::Traffic(t) => {
+            for d in &mut t.drivers {
+                if let Some(&team) = h.teams.get(&d.id) {
+                    d.team = team;
+                }
             }
         }
+        Any::Rps(r) if r.teams => {
+            for f in &mut r.fighters {
+                if let Some(&team) = h.teams.get(&f.id) {
+                    f.team = team;
+                }
+            }
+        }
+        _ => {}
     }
     h.game = Some(game);
     h.hold = None;
@@ -604,10 +614,20 @@ pub fn waiting_on(h: &Host) -> usize {
     h.lobby.players.iter().filter(|p| p.online && !p.bot && !p.ready && Some(p.id) != h.seat).count()
 }
 
-/// Keep the lobby's Traffic Jam teams even as people come and go.
+/// How many teams the game picked in the lobby will have, if it has any.
+pub fn lobby_teams(h: &Host) -> Option<usize> {
+    let n = h.lobby.players.iter().filter(|p| p.online).count();
+    match h.setup.kind {
+        crate::game::Kind::Traffic => Some(crate::traffic::team_count(n)),
+        crate::game::Kind::Rps if h.setup.teams && n > 2 => Some(crate::rps::team_count(n)),
+        _ => None,
+    }
+}
+
+/// Keep the lobby's teams even as people come and go.
 fn deal_teams(h: &mut Host) {
     let ids: Vec<u32> = h.lobby.players.iter().filter(|p| p.online).map(|p| p.id).collect();
-    let count = crate::traffic::team_count(ids.len());
+    let Some(count) = lobby_teams(h) else { return };
     h.teams.retain(|id, &mut t| ids.contains(id) && t < count);
     let size = |teams: &HashMap<u32, usize>, t: usize| teams.values().filter(|&&v| v == t).count();
     for &id in &ids {
@@ -663,7 +683,7 @@ fn view_for(h: &Host, id: u32) -> View {
             v.choices.push(crate::game::choice(label, "", Action::ReadyUp, p.ready));
         }
     }
-    if h.game.is_none() && h.setup.kind == crate::game::Kind::Traffic {
+    if h.game.is_none() && lobby_teams(h).is_some() {
         if let Some(&team) = h.teams.get(&id) {
             let mates: Vec<&str> = h.lobby.players.iter().filter(|p| p.id != id && h.teams.get(&p.id) == Some(&team)).map(|p| p.name.as_str()).collect();
             v.color = Some(crate::traffic::TEAM_COLORS[team]);
@@ -916,7 +936,7 @@ pub fn frame() {
         let dt = ((t - app.last) / 1000.0).clamp(0.0, 1.0) as f32;
         app.last = t;
         if let Some(h) = app.host.as_mut() {
-            if h.game.is_none() && h.setup.kind == crate::game::Kind::Traffic {
+            if h.game.is_none() {
                 deal_teams(h);
             }
             if let (Some(g), None) = (h.game.as_mut(), h.hold) {

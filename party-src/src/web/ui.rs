@@ -215,7 +215,7 @@ fn host(app: &App) {
         };
         let ready = super::all_ready(h);
         let off = if ready { "" } else { " disabled" };
-        let shuffle = if h.setup.kind == Kind::Traffic { "<button data-ui=\"shuffle\">Shuffle teams</button>" } else { "" };
+        let shuffle = if super::lobby_teams(h).is_some() { "<button data-ui=\"shuffle\">Shuffle teams</button>" } else { "" };
                 let kicks: String = h
             .lobby
             .players
@@ -346,6 +346,8 @@ fn controller(app: &mut App, view: Option<View>) {
     }
 
     let mut choices = String::new();
+    let mut board_svg = String::new();
+    let tall = v.pad.as_ref().is_some_and(|p| p.h > p.w);
     if let Some(p) = &v.pad {
         let dots: String = p
             .dots
@@ -369,7 +371,11 @@ fn controller(app: &mut App, view: Option<View>) {
             .iter()
             .map(|l| format!("<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#8d96a6\" stroke-width=\"24\" stroke-linecap=\"round\"/>", l[0], l[1], l[2], l[3]))
             .collect();
-        choices += &format!("<svg class=\"board-pad\" data-ui=\"pad\" viewBox=\"0 0 {} {}\" role=\"button\" aria-label=\"Tap to place\">{zone}{lines}{dots}</svg>", p.w, p.h);
+        board_svg = format!("<svg class=\"board-pad{}\" data-ui=\"pad\" viewBox=\"0 0 {} {}\" role=\"button\" aria-label=\"Tap to place\">{zone}{lines}{dots}</svg>", if tall { " tall" } else { "" }, p.w, p.h);
+    }
+    // Buttons go above a tall board, so they are not buried under it.
+    if !tall {
+        choices += &board_svg;
     }
     let mut group = String::new();
     let mut buttons = String::new();
@@ -386,6 +392,8 @@ fn controller(app: &mut App, view: Option<View>) {
             " ready"
         } else if crate::rps::HANDS.iter().any(|h| c.label.starts_with(h)) {
             " third"
+        } else if tall {
+            " third"
         } else if v.game == 2 || v.game == 4 {
             " half"
         } else {
@@ -398,6 +406,9 @@ fn controller(app: &mut App, view: Option<View>) {
         let many = v.choices.len() > 4 && v.choices.iter().all(|c| c.group.is_empty());
         let grid = if many || v.choices.iter().all(|c| c.desc.is_empty()) && v.game != 2 { "choices grid" } else { "choices" };
         choices += &format!("<div class=\"{grid}\">{buttons}</div>");
+    }
+    if tall {
+        choices += &board_svg;
     }
     set("padChoices", choices);
 

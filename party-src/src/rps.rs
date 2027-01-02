@@ -11,6 +11,11 @@ const PICK_SECS: f32 = 30.0;
 const POWER: u32 = 30;
 const SWITCH: u32 = 50;
 
+/// 2 teams for a small room, up to 4 for a full one.
+pub fn team_count(players: usize) -> usize {
+    if players < 10 { 2 } else if players < 20 { 3 } else { 4 }
+}
+
 /// One per round, on one of your pieces. Each round you are offered two.
 pub const POWERS: [(&str, &str); 6] = [
     ("Shield", "Survives one loss"),
@@ -134,7 +139,7 @@ impl Rps {
     pub fn new(players: &[(u32, String)], rounds: u32, two_hands: bool, teams: bool, trial: bool, seed: u64) -> Self {
         let mut rng = Rng::new(seed);
         // 2 teams for a small room, up to 4 for a full one.
-        let count = if players.len() < 10 { 2 } else if players.len() < 20 { 3 } else { 4 };
+        let count = team_count(players.len());
         let mut order: Vec<usize> = (0..players.len()).collect();
         for i in (1..order.len()).rev() {
             order.swap(i, rng.below(i + 1));

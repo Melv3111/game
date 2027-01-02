@@ -131,14 +131,16 @@ button.chip{min-height:32px}
 #padHead{margin:4px 0 8px}
 .status-card{padding:10px 12px}
 .status-card h2{font-size:21px;margin:0 0 2px}
-.status-card p{margin:0;font-size:14px;line-height:1.35}
+.status-card p{margin:0;font-size:14px;line-height:1.35;padding-right:52px}
 .big{font-size:24px}
 .news{margin-top:4px;font-size:13px;line-height:1.35}
 .news li{margin:0}
 .find{grid-template-columns:auto 1fr auto;gap:8px;margin-top:8px;font-size:13px;line-height:1.25}
 .find i{width:24px;height:24px;border-width:3px}
 .find button{grid-column:auto;min-height:44px;font-size:15px}
-.board-pad{max-height:24vh;margin-top:8px}
+.board-pad{margin-top:8px}
+/* A tall board (Marble Drop) gets the whole width; the page scrolls instead. */
+.board-pad.tall{margin-left:-6px;width:calc(100% + 12px)}
 .choices{grid-template-columns:repeat(6,1fr);gap:8px;margin-top:8px}
 .choices.grid{grid-template-columns:repeat(auto-fit,minmax(104px,1fr))}
 .choices>*{grid-column:1/-1}
