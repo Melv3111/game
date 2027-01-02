@@ -63,7 +63,7 @@ pub struct Info {
 /// In the plan's running order.
 pub const GAMES: [Info; 5] = [
     Info {
-        kind: Kind::Rocket, slug: "rocket", name: "Rocket Escape", prize: "₱100", rounds: 5,
+        kind: Kind::Rocket, slug: "rocket", name: "Rocket Escape", prize: "₱50 per game", rounds: 5,
         tagline: "Bet your points, then bail before it blows",
         how: &[
             "Everyone's on the same rocket. Bet some of your points before each launch.",
@@ -73,7 +73,7 @@ pub const GAMES: [Info; 5] = [
         ],
     },
     Info {
-        kind: Kind::Traffic, slug: "traffic", name: "Traffic Jam", prize: "₱50 each for the winning team, ₱100 for its MVP", rounds: 0,
+        kind: Kind::Traffic, slug: "traffic", name: "Traffic Jam", prize: "₱20 each for the winning team, ₱50 for its MVP", rounds: 0,
         tagline: "Race your team without all piling onto one road",
         how: &[
             "You're on a team. Each turn, pick a road in secret.",
@@ -85,7 +85,7 @@ pub const GAMES: [Info; 5] = [
         ],
     },
     Info {
-        kind: Kind::Rps, slug: "rps", name: "RPS Royale 2.0", prize: "₱100", rounds: 5,
+        kind: Kind::Rps, slug: "rps", name: "RPS Royale 2.0", prize: "₱50 per game", rounds: 5,
         tagline: "Rock paper scissors as an all-out brawl",
         how: &[
             "You get two pieces. Pick a hand for each and tap where it starts.",
@@ -102,7 +102,7 @@ pub const GAMES: [Info; 5] = [
         ],
     },
     Info {
-        kind: Kind::Marble, slug: "marble", name: "Marble Drop", prize: "₱100", rounds: 5,
+        kind: Kind::Marble, slug: "marble", name: "Marble Drop", prize: "₱50 per game", rounds: 5,
         tagline: "Drop your marble, trap everyone else",
         how: &[
             "Pick a color. Each round, secretly tap where your marble starts at the top.",
@@ -115,7 +115,7 @@ pub const GAMES: [Info; 5] = [
         ],
     },
     Info {
-        kind: Kind::Monster, slug: "monster", name: "Monster Royale", prize: "₱200", rounds: 5,
+        kind: Kind::Monster, slug: "monster", name: "Monster Royale", prize: "₱50 per game, 2 games", rounds: 5,
         tagline: "Build a monster and watch it fight",
         how: &[
             "Make a monster: color, body and name. Chunky beats Spiky, Spiky beats Speedy, Speedy beats Chunky.",
