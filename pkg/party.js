@@ -1,9 +1,10 @@
-import { enter_fullscreen, fullscreen, host_open, join_open, net_send, set_theme, sfx } from '../glue.js';
+import { enter_fullscreen, fullscreen, host_open, join_open, lobby_bot, music, net_send, set_theme, sfx } from '../glue.js';
 import * as import1 from "../glue.js"
 import * as import2 from "../glue.js"
 import * as import3 from "../glue.js"
 import * as import4 from "../glue.js"
 import * as import5 from "../glue.js"
+import * as import6 from "../glue.js"
 
 
 /**
@@ -282,12 +283,18 @@ function __wbg_get_imports() {
         __wbg_lineTo_6a7c876a667178e8: function(arg0, arg1, arg2) {
             arg0.lineTo(arg1, arg2);
         },
+        __wbg_lobby_bot_55a1e8a4610982c1: function(arg0, arg1, arg2, arg3) {
+            lobby_bot(getStringFromWasm0(arg0, arg1), getStringFromWasm0(arg2, arg3));
+        },
         __wbg_location_1925b899c9e14085: function(arg0) {
             const ret = arg0.location;
             return ret;
         },
         __wbg_moveTo_a92cc997898ec48c: function(arg0, arg1, arg2) {
             arg0.moveTo(arg1, arg2);
+        },
+        __wbg_music_4d3788a5e9d7b192: function(arg0, arg1, arg2) {
+            music(getStringFromWasm0(arg0, arg1), arg2);
         },
         __wbg_net_send_c0fda236e6a6f24b: function(arg0, arg1, arg2, arg3) {
             net_send(getStringFromWasm0(arg0, arg1), getStringFromWasm0(arg2, arg3));
@@ -325,6 +332,9 @@ function __wbg_get_imports() {
         __wbg_performance_d650758611728135: function(arg0) {
             const ret = arg0.performance;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
+        },
+        __wbg_preventDefault_9d2a2b6573c700e6: function(arg0) {
+            arg0.preventDefault();
         },
         __wbg_querySelectorAll_10888619eab3ae84: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = arg0.querySelectorAll(getStringFromWasm0(arg1, arg2));
@@ -482,17 +492,17 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 100, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 106, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_87e540f093f9dad7___convert__closures_____invoke___web_sys_65534711a864ab91___features__gen_Event__Event______true_);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("KeyboardEvent")], shim_idx: 99, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("KeyboardEvent")], shim_idx: 105, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_87e540f093f9dad7___convert__closures_____invoke___web_sys_65534711a864ab91___features__gen_MouseEvent__MouseEvent______true_);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MouseEvent")], shim_idx: 99, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MouseEvent")], shim_idx: 105, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_87e540f093f9dad7___convert__closures_____invoke___web_sys_65534711a864ab91___features__gen_MouseEvent__MouseEvent______true__6);
             return ret;
         },
@@ -518,6 +528,7 @@ function __wbg_get_imports() {
         "../glue.js": import3,
         "../glue.js": import4,
         "../glue.js": import5,
+        "../glue.js": import6,
     };
 }
 

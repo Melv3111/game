@@ -34,6 +34,17 @@ impl Any {
         }
     }
 
+    /// The round (or turn) being played, from 1. The host pauses when it goes up.
+    pub fn round_no(&self) -> u32 {
+        match self {
+            Any::Rocket(g) => g.round,
+            Any::Traffic(g) => g.turn,
+            Any::Rps(g) => g.round,
+            Any::Marble(g) => g.round,
+            Any::Monster(g) => g.round,
+        }
+    }
+
     pub fn game(&self) -> &dyn Game {
         match self {
             Any::Rocket(g) => g,

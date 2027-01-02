@@ -120,3 +120,40 @@ button.chip{min-height:32px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 #theme{display:block;margin:24px auto 0;min-height:40px;font-size:14px}
 .hosting #theme{margin-top:8px}
+
+#botPanel{position:fixed;right:12px;bottom:12px;z-index:9;width:min(320px,calc(100vw - 24px));display:grid;gap:8px;padding:16px;background:var(--card);border:2px solid var(--ink);border-radius:16px}
+#botPanel h3{margin:0}
+#botPanel .row{margin:0}
+#botPanel p{margin:0;font-size:14px}
+
+/* Phones: everything for one turn on one screen. */
+.phone{padding:10px 10px calc(16px + env(safe-area-inset-bottom))}
+#padHead{margin:4px 0 8px}
+.status-card{padding:10px 12px}
+.status-card h2{font-size:21px;margin:0 0 2px}
+.status-card p{margin:0;font-size:14px;line-height:1.35}
+.big{font-size:24px}
+.news{margin-top:4px;font-size:13px;line-height:1.35}
+.news li{margin:0}
+.find{grid-template-columns:auto 1fr auto;gap:8px;margin-top:8px;font-size:13px;line-height:1.25}
+.find i{width:24px;height:24px;border-width:3px}
+.find button{grid-column:auto;min-height:44px;font-size:15px}
+.board-pad{max-height:24vh;margin-top:8px}
+.choices{grid-template-columns:repeat(6,1fr);gap:8px;margin-top:8px}
+.choices.grid{grid-template-columns:repeat(auto-fit,minmax(104px,1fr))}
+.choices>*{grid-column:1/-1}
+.choices.grid>*{grid-column:auto}
+.choices>.half{grid-column:span 3}
+.choices>.third{grid-column:span 2;align-items:center;text-align:center}
+.choices h3{font-size:14px;margin:2px 0 0}
+.choice{min-height:48px;padding:6px 10px}
+.choice span{font-size:12px;line-height:1.25}
+.choices.grid .choice{font-size:16px}
+.choice.ready{grid-column:1/-1;min-height:72px;align-items:center;font-size:22px;border-color:#46a758;border-width:3px}
+.choice.ready.on{background:#46a758;color:#fff;border-color:#46a758}
+.choice.bail{min-height:96px}
+.me{margin-top:4px}
+.me canvas{width:72px;height:72px}
+.fold{display:flex;justify-content:space-between;width:100%;align-items:center;margin-top:10px}
+.fold span{color:var(--muted);font-size:14px}
+.big-next{min-height:64px;font-size:22px;padding:0 32px}

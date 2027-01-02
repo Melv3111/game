@@ -56,6 +56,7 @@ pub fn render(app: &mut App) {
     }
     set("status", esc(&app.status));
     help(app);
+    bot_panel(app);
     set("theme", if art::dark() { "Light mode".into() } else { "Dark mode".into() });
     match screen {
         Screen::Home => {
@@ -82,6 +83,40 @@ pub fn render(app: &mut App) {
     }
     let view = current_view(app);
     controller(app, view);
+}
+
+fn bot_panel(app: &App) {
+    show("botPanel", app.bots_open);
+    if !app.bots_open {
+        set("botPanel", String::new());
+        return;
+    }
+    let note = if app.bot_note.is_empty() { String::new() } else { format!("<p class=\"muted\">{}</p>", esc(&app.bot_note)) };
+    let html = if app.screen == Screen::Host {
+        let options: String = [1, 5, 10, 20]
+            .iter()
+            .map(|&n| format!("<option value=\"{n}\"{}>{n}</option>", if n == app.bot_count { " selected" } else { "" }))
+            .collect();
+        format!(
+            "<h3>Bot creator</h3><input id=\"botName\" maxlength=\"12\" placeholder=\"Random names\" aria-label=\"Bot name\" autocomplete=\"off\">\
+             <label>How many <select id=\"botCount\">{options}</select></label>\
+             <div class=\"row\"><button class=\"primary\" data-ui=\"botadd\">Add</button><button data-ui=\"botclear\">Remove all bots</button><button data-ui=\"botclose\">Close</button></div>\
+             <p class=\"muted\">Type a name to add one bot called that</p>{note}"
+        )
+    } else {
+        format!(
+            "<h3>Lobby joiner</h3><input id=\"botCode\" inputmode=\"numeric\" maxlength=\"4\" placeholder=\"Room code\" aria-label=\"Room code\" autocomplete=\"off\">\
+             <input id=\"botName\" maxlength=\"12\" placeholder=\"Random name\" aria-label=\"Bot name\" autocomplete=\"off\">\
+             <div class=\"row\"><button class=\"primary\" data-ui=\"botsend\">Send a bot</button><button data-ui=\"botclose\">Close</button></div>{note}"
+        )
+    };
+    if set("botPanel", html) {
+        for (id, value) in [("botName", &app.bot_name), ("botCode", &app.bot_code)] {
+            if let Some(i) = input(id) {
+                i.set_value(value);
+            }
+        }
+    }
 }
 
 fn home() {
@@ -143,13 +178,17 @@ fn host(app: &App) {
     let Some(h) = app.host.as_ref() else { return };
     let n = GAMES.iter().position(|g| g.kind == h.setup.kind).unwrap_or(0);
     let sound = if app.muted { "Sound off" } else { "Sound on" };
+    let tunes = if app.music_off { "Music off" } else { "Music on" };
     let bar = if let Some(g) = &h.game {
         let end = if g.game().over() {
-            format!("<button class=\"primary\" data-ui=\"begin\">Play again</button><button class=\"primary\" data-ui=\"lobby\">Pick next game</button>")
+            let off = if super::all_ready(h) { String::new() } else { " disabled".into() };
+            format!("<button class=\"primary\" data-ui=\"begin\"{off}>Play again{}</button><button class=\"primary\" data-ui=\"lobby\">Pick next game</button>", waiting(h))
+        } else if h.hold.is_some() {
+            "<button class=\"primary big-next\" data-ui=\"next\">Next round</button><button data-ui=\"lobby\">End game</button>".into()
         } else {
             "<button data-ui=\"skip\">Hurry up</button><button data-ui=\"lobby\">End game</button>".into()
         };
-        format!("<div class=\"row\">{end}<button data-ui=\"help:{n}\">How to play</button><button data-ui=\"full\">Full screen</button><button data-ui=\"mute\">{sound}</button><span class=\"muted\">Code {}</span></div>", h.code)
+        format!("<div class=\"row\">{end}<button data-ui=\"help:{n}\">How to play</button><button data-ui=\"full\">Full screen</button><button data-ui=\"mute\">{sound}</button><button data-ui=\"music\">{tunes}</button><span class=\"muted\">Code {}</span></div>", h.code)
     } else {
         let tabs: String = GAMES
             .iter()
@@ -174,8 +213,9 @@ fn host(app: &App) {
         } else {
             String::new()
         };
-        let ready = h.lobby.players.iter().filter(|p| p.online).count() >= 2;
+        let ready = super::all_ready(h);
         let off = if ready { "" } else { " disabled" };
+        let shuffle = if h.setup.kind == Kind::Traffic { "<button data-ui=\"shuffle\">Shuffle teams</button>" } else { "" };
                 let kicks: String = h
             .lobby
             .players
@@ -185,15 +225,24 @@ fn host(app: &App) {
         format!(
             "<div class=\"tabs\">{tabs}</div><div class=\"row\">{rounds}{two}\
              <label><input type=\"checkbox\" id=\"playToo\"{}> I'm playing too</label>\
-             <button data-ui=\"trial\"{off}>Trial round</button><button class=\"primary\" data-ui=\"begin\"{off}>Start {}</button></div>\
-             <div class=\"row\"><button data-ui=\"help:{n}\">How to play</button><button data-ui=\"full\">Full screen</button><button data-ui=\"mute\">{sound}</button><button data-ui=\"home\">Close room</button><span class=\"muted code-note\">Code {}</span></div>\
+             {shuffle}<button data-ui=\"trial\"{off}>Trial round</button><button class=\"primary\" data-ui=\"begin\"{off}>Start {}{}</button></div>\
+             <div class=\"row\"><button data-ui=\"help:{n}\">How to play</button><button data-ui=\"full\">Full screen</button><button data-ui=\"mute\">{sound}</button><button data-ui=\"music\">{tunes}</button><button data-ui=\"home\">Close room</button><span class=\"muted code-note\">Code {}</span></div>\
              <details><summary>Remove a player</summary><div class=\"row\">{kicks}</div></details>",
             if h.seat.is_some() { " checked" } else { "" },
             info(h.setup.kind).name,
+            waiting(h),
             h.code,
         )
     };
     set("bar", bar);
+}
+
+/// Why Start is greyed out.
+fn waiting(h: &super::Host) -> String {
+    match super::waiting_on(h) {
+        0 => String::new(),
+        n => format!(" ({n} not ready)"),
+    }
 }
 
 /// The controller. Shown on phones, and under the big screen for a playing host.
@@ -331,13 +380,23 @@ fn controller(app: &mut App, view: Option<View>) {
         }
         let on = if c.on { " on" } else { "" };
         let desc = if c.desc.is_empty() { String::new() } else { format!("<span>{}</span>", esc(&c.desc)) };
-        let big = if c.label == "Bail" || c.label.starts_with("Unleash") || c.label == "Kick" { " bail" } else { "" };
+        let big = if c.label == "Bail" || c.label.starts_with("Unleash") || c.label == "Kick" {
+            " bail"
+        } else if c.action == crate::view::Action::ReadyUp {
+            " ready"
+        } else if crate::rps::HANDS.iter().any(|h| c.label.starts_with(h)) {
+            " third"
+        } else if v.game == 2 || v.game == 4 {
+            " half"
+        } else {
+            ""
+        };
         buttons += &format!("<button class=\"choice{on}{big}\" data-ui=\"choice:{i}\"><b>{}</b>{desc}</button>", esc(&c.label));
     }
     if !buttons.is_empty() {
         // Short labels and long lists of names sit side by side.
         let many = v.choices.len() > 4 && v.choices.iter().all(|c| c.group.is_empty());
-        let grid = if many || v.choices.iter().all(|c| c.desc.is_empty()) { "choices grid" } else { "choices" };
+        let grid = if many || v.choices.iter().all(|c| c.desc.is_empty()) && v.game != 2 { "choices grid" } else { "choices" };
         choices += &format!("<div class=\"{grid}\">{buttons}</div>");
     }
     set("padChoices", choices);
@@ -351,7 +410,19 @@ fn controller(app: &mut App, view: Option<View>) {
             format!("<li{you}><i>{}</i><span>{}</span><b>{}</b></li>", i + 1, esc(name), esc(what))
         })
         .collect();
-    let board = if rows.is_empty() { String::new() } else { format!("<h3>Standings</h3><ol class=\"standings\">{rows}</ol>") };
+    // Folded to your own line, so the buttons stay on screen.
+    let lobby = v.choices.iter().any(|c| c.action == crate::view::Action::ReadyUp) && v.title == "You're in";
+    let mine = if lobby {
+        format!("{} players", v.board.len())
+    } else {
+        v.board.iter().position(|(name, _)| *name == v.you).map_or_else(String::new, |i| format!("You're {} of {}", i + 1, v.board.len()))
+    };
+    let board = if v.board.is_empty() {
+        String::new()
+    } else {
+        let (arrow, list) = if app.show_board { ("▾", format!("<ol class=\"standings\">{rows}</ol>")) } else { ("▸", String::new()) };
+        format!("<button class=\"fold\" data-ui=\"board\" aria-expanded=\"{}\"><b>{arrow} Standings</b><span>{mine}</span></button>{list}", app.show_board)
+    };
     set("padBoard", board);
     set("padFoot", if app.screen == Screen::Phone { format!("<span class=\"muted\">Room {} at {}</span>", esc(&app.client.code), esc(&site())) } else { String::new() });
 }

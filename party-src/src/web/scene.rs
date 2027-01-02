@@ -24,6 +24,8 @@ struct Particle {
     life: f64,
     max: f64,
     color: String,
+    /// An emoji instead of a square.
+    glyph: Option<&'static str>,
 }
 
 struct Floater {
@@ -62,6 +64,10 @@ pub struct Scene {
     waves: Vec<(f64, f64, f64)>,
     /// Where each player's own thing was drawn this frame: id, x, y, radius.
     marks: Vec<(u32, f64, f64, f64)>,
+    /// A white flash, fading.
+    flash: f64,
+    /// How many were in the lobby last frame.
+    crowd: usize,
     /// Players who tapped "Find me": id, seconds so far, name, color.
     spots: Vec<(u32, f64, String, String)>,
 }
@@ -87,6 +93,8 @@ impl Scene {
             waves: vec![],
             marks: vec![],
             spots: vec![],
+            flash: 0.0,
+            crowd: 0,
         }
     }
 
@@ -104,6 +112,7 @@ impl Scene {
         self.dashes.clear();
         self.waves.clear();
         self.spots.clear();
+        self.flash = 0.0;
     }
 
     /// Point this player out for a few seconds. Tapping again right away does nothing.
@@ -114,6 +123,16 @@ impl Scene {
         self.spots.retain(|s| s.0 != id);
         self.spots.push((id, 0.0, name.to_string(), color.to_string()));
         true
+    }
+
+    /// Fireworks for the end of a round.
+    pub fn celebrate(&mut self) {
+        for _ in 0..5 {
+            let (x, y) = (200.0 + self.rand() * (W - 400.0), 120.0 + self.rand() * 420.0);
+            let c = COLORS[(self.rand() * 8.0) as usize % 8];
+            self.burst(x, y, 60, 520.0, 10.0, &[c, "#ffffff", "#ffd23f"]);
+            self.waves.push((x, y, 0.0));
+        }
     }
 
     pub fn open_title(&mut self) {
@@ -149,7 +168,7 @@ impl Scene {
             let size = size * (0.5 + self.rand());
             self.particles.push(Particle {
                 x, y, vx: a.cos() * s, vy: a.sin() * s - speed * 0.3, gravity: 600.0,
-                size, life, max: life, color: colors[i % colors.len()].into(),
+                size, life, max: life, color: colors[i % colors.len()].into(), glyph: None,
             });
         }
         if self.particles.len() > 900 {
@@ -163,7 +182,7 @@ impl Scene {
             let life = 4.0 + self.rand() * 3.0;
             let (vx, vy) = (self.rand() * 120.0 - 60.0, 150.0 + self.rand() * 220.0);
             let size = 7.0 + self.rand() * 7.0;
-            self.particles.push(Particle { x, y, vx, vy, gravity: 10.0, size, life, max: life, color: COLORS[i % 8].into() });
+            self.particles.push(Particle { x, y, vx, vy, gravity: 10.0, size, life, max: life, color: COLORS[i % 8].into(), glyph: None });
         }
     }
 
@@ -195,6 +214,7 @@ impl Scene {
                 let n = if big { 160 } else { 40 };
                 self.burst(x, y, n, if big { 800.0 } else { 420.0 }, if big { 22.0 } else { 11.0 }, &["#ff5a36", "#ff9f1c", "#ffe45e", "#6b6670"]);
                 self.shake = if big { 30.0 } else { 10.0 };
+                self.flash = self.flash.max(if big { 0.8 } else { 0.18 });
             }
             Fx::Out { x, y, name } => {
                 let (x, y) = self.place(game, *x, *y);
@@ -212,7 +232,12 @@ impl Scene {
                 let top = *y as f64 - 150.0 + self.rand() * 120.0;
                 self.chutes.push((*x as f64 + drift, top, name.clone(), 0.0));
             }
-            Fx::Clash => self.shake = 18.0,
+            Fx::Clash => {
+                self.shake = 18.0;
+                self.flash = 0.45;
+                self.burst(W / 2.0, 600.0, 70, 700.0, 14.0, &["#ffffff", "#ffd23f", "#ff5a4f"]);
+                self.waves.push((W / 2.0, 600.0, 0.0));
+            }
             Fx::Fanfare => self.confetti(),
             Fx::Dash { from, to } => {
                 self.dashes.push((self.place(game, from.0, from.1), self.place(game, to.0, to.1), 0.0));
@@ -224,7 +249,20 @@ impl Scene {
                 self.burst(x, y, 26, 420.0, 9.0, &["#ffffff", "#ffd23f", "#8fe3ff"]);
                 self.shake = self.shake.max(8.0);
             }
-            Fx::Tick | Fx::Drumroll => {}
+            Fx::Pop { x, y, text } => {
+                let (x, y) = self.place(game, *x, *y);
+                self.floaters.push(Floater { x, y: y - 30.0, text: (*text).into(), age: 0.0 });
+            }
+            Fx::Shards { x, y, glyph } => {
+                let (x, y) = self.place(game, *x, *y);
+                for i in 0..7 {
+                    let a = i as f64 * TAU / 7.0 + self.rand();
+                    let v = 200.0 + self.rand() * 260.0;
+                    let size = 26.0 + self.rand() * 20.0;
+                    self.particles.push(Particle { x, y, vx: a.cos() * v, vy: a.sin() * v - 180.0, gravity: 700.0, size, life: 1.1, max: 1.1, color: "#ffffff".into(), glyph: Some(glyph) });
+                }
+            }
+            Fx::Tick | Fx::Drumroll | Fx::Sfx(_) => {}
         }
     }
 
@@ -258,11 +296,44 @@ impl Scene {
             Some(Any::Marble(g)) => self.marbles(&p, g, dt),
             Some(Any::Monster(g)) => self.monsters(&p, g),
         }
+        if let Some(g) = &host.game {
+            self.ambient(&p, g);
+        }
         if host.game.is_some() {
             p.vignette(W, H, if art::dark() { 0.45 } else { 0.18 });
         }
+        if let (Some(g), None) = (&host.game, host.hold) {
+            let secs = host.lobby.players.first().map_or(0, |pl| g.game().view(pl.id).secs);
+            if (1..=3).contains(&secs) && !g.game().over() {
+                let pulse = (self.t * 2.0 * PI).sin().abs();
+                p.alpha(0.35);
+                p.label(&secs.to_string(), W / 2.0, H / 2.0, 260.0 + pulse * 60.0, "#ffd23f", INK);
+                p.ring(W / 2.0, H / 2.0, 190.0 + pulse * 50.0, "#ffd23f", 14.0);
+                p.alpha(1.0);
+            }
+        }
+        // Winners get fireworks for as long as the podium is up.
+        if host.game.as_ref().is_some_and(|g| g.game().over()) && self.rand() < 0.025 {
+            self.celebrate();
+        }
+        let crowd = host.lobby.players.len();
+        if host.game.is_none() && crowd > self.crowd {
+            let x = 200.0 + self.rand() * (W - 400.0);
+            self.burst(x, 940.0, 40, 520.0, 10.0, &["#ffd23f", "#ffffff", "#3ed6ff", "#e93d82"]);
+        }
+        self.crowd = crowd;
         self.effects(&p, dt);
+        if self.flash > 0.01 {
+            p.alpha(self.flash);
+            p.rect(0.0, 0.0, W, H, "#ffffff");
+            p.alpha(1.0);
+            self.flash *= 0.86_f64.powf(dt * 60.0);
+        }
         self.spotlights(&p, dt);
+        if let (Some(done), Some(g)) = (host.hold, &host.game) {
+            self.round_break(&p, host, g, done);
+            self.effects(&p, 0.0);
+        }
         if self.intro > 0.0 {
             self.intro -= dt;
             self.title_card(&p, host);
@@ -270,6 +341,66 @@ impl Scene {
         p.restore();
         let dark = art::dark() || matches!(host.game, Some(Any::Rocket(_) | Any::Marble(_) | Any::Monster(_)));
         p.text_align("made by Mel", W - 24.0, 30.0, 26.0, if dark { "#ffffffb0" } else { "#17161c99" }, "right");
+    }
+
+    /// Something always drifting: embers, dust, sparks, depending on the game.
+    fn ambient(&self, p: &P, g: &Any) {
+        let (colors, speed, size): (&[&str], f64, f64) = match g {
+            Any::Rocket(_) => (&["#ffffff", "#8fe3ff"], -20.0, 2.5),
+            Any::Traffic(_) => (&["#ffd23f", "#ffffff"], -14.0, 3.0),
+            Any::Rps(_) => (&["#c59bff", "#3ed6ff", "#ff7ab8"], -34.0, 4.0),
+            Any::Marble(_) => (&["#9fd8d3", "#ffffff"], -55.0, 5.0),
+            Any::Monster(_) => (&["#ff9f1c", "#ff5a36", "#ffe45e"], -80.0, 5.0),
+        };
+        for i in 0..46 {
+            let y = (((i * 397) % 1180) as f64 + self.t * speed * (1.0 + (i % 3) as f64 * 0.4)).rem_euclid(1180.0) - 50.0;
+            let x = ((i * 631) % 1920) as f64 + (self.t * 0.8 + i as f64).sin() * 24.0;
+            p.alpha(0.16 + 0.18 * (self.t * 2.0 + i as f64).sin().abs());
+            p.circle(x, y, size * (0.6 + (i % 3) as f64 * 0.35), colors[i % colors.len()]);
+        }
+        p.alpha(1.0);
+    }
+
+    fn round_break(&mut self, p: &P, host: &Host, g: &Any, done: u32) {
+        p.alpha(0.97);
+        p.rect(0.0, 0.0, W, H, "#0b0914");
+        p.alpha(1.0);
+        let traffic = matches!(g, Any::Traffic(_));
+        let what = if traffic { "Turn" } else { "Round" };
+        p.label(&format!("{what} {done} done"), W / 2.0, 150.0, 110.0, "#ffd23f", INK);
+        if let Any::Traffic(t) = g {
+            let n = t.teams.len();
+            let wide = (W - 120.0) / n as f64;
+            for (i, team) in t.teams.iter().enumerate() {
+                let x = 60.0 + i as f64 * wide;
+                let color = traffic::team_color(i);
+                p.round_rect(x + 8.0, 250.0, wide - 16.0, 660.0, 24.0, "#1b1829");
+                p.round_rect(x + 8.0, 250.0, wide - 16.0, 110.0, 24.0, color);
+                p.label(TEAM_NAMES[i], x + wide / 2.0, 292.0, 40.0, "#ffffff", INK);
+                p.text(&format!("{:.1} / {TRACK:.0}", team.pos), x + wide / 2.0, 336.0, 28.0, INK);
+                for (k, d) in t.drivers.iter().filter(|d| d.team == i).enumerate() {
+                    p.text(&d.name, x + wide / 2.0, 410.0 + k as f64 * 54.0, 32.0, "#ffffff");
+                }
+            }
+        } else if let Some(first) = host.lobby.players.first() {
+            let board = g.game().view(first.id).board;
+            for (i, (name, what)) in board.iter().take(16).enumerate() {
+                let (col, row) = (i / 8, i % 8);
+                let x = if board.len() > 8 { 260.0 + col as f64 * 760.0 } else { 640.0 };
+                let y = 300.0 + row as f64 * 80.0 + (1.0 - (self.t * 2.0 + i as f64).sin().abs()) * 3.0;
+                let medal = ["#ffd23f", "#cfd3dc", "#e59a6a"].get(i).copied().unwrap_or("#322c4c");
+                p.round_rect(x, y - 32.0, 640.0, 66.0, 20.0, "#1b1829");
+                p.circle(x + 40.0, y, 26.0, medal);
+                p.text(&(i + 1).to_string(), x + 40.0, y + 1.0, 30.0, INK);
+                p.text_align(name, x + 90.0, y, 38.0, "#ffffff", "left");
+                p.text_align(what, x + 610.0, y, 34.0, "#a5a0ba", "right");
+            }
+        }
+        let pulse = 1.0 + (self.t * 4.0).sin() * 0.04;
+        p.label("Press Next round", W / 2.0, 990.0, 56.0 * pulse, "#ffffff", INK);
+        if self.rand() < 0.03 {
+            self.celebrate();
+        }
     }
 
     fn spotlights(&mut self, p: &P, dt: f64) {
@@ -398,7 +529,11 @@ impl Scene {
             q.x += q.vx * dt;
             q.y += q.vy * dt;
             p.alpha((q.life / q.max * 2.0).min(1.0));
-            p.rect(q.x - q.size / 2.0, q.y - q.size / 2.0, q.size, q.size * 0.7, &q.color);
+            if let Some(glyph) = q.glyph {
+                p.text(glyph, q.x, q.y, q.size, INK);
+            } else {
+                p.rect(q.x - q.size / 2.0, q.y - q.size / 2.0, q.size, q.size * 0.7, &q.color);
+            }
         }
         p.alpha(1.0);
         self.particles.retain(|q| q.life > 0.0);
@@ -458,6 +593,17 @@ impl Scene {
         } else {
             p.rect(0.0, 0.0, W, H, PAPER);
         }
+        for i in 0..16 {
+            let icon = ["🚀", "🚗", "✊", "✋", "✌️", "🔮", "👾", "⭐"][i % 8];
+            let y = H + 60.0 - (self.t * (26.0 + (i % 5) as f64 * 9.0) + (i * 271) as f64) % (H + 120.0);
+            p.save();
+            p.translate(((i * 523) % 1900) as f64 + (self.t + i as f64).sin() * 30.0, y);
+            p.rotate((self.t * 0.6 + i as f64).sin() * 0.4);
+            p.alpha(0.18);
+            p.text(icon, 0.0, 0.0, 54.0, ink);
+            p.restore();
+        }
+        p.alpha(1.0);
         let g = info(host.setup.kind);
         p.text_align("m's games", 80.0, 90.0, 76.0, ink, "left");
         p.text_align(&format!("{}  ·  prize {}", g.name, g.prize), 80.0, 170.0, 34.0, soft, "left");
@@ -478,17 +624,44 @@ impl Scene {
         }
 
         let players = &host.lobby.players;
-        p.text_align(&format!("{} in", players.len()), 80.0, 782.0, 44.0, ink, "left");
-        let cols = 10;
+        let waiting = super::waiting_on(host);
+        let status = if waiting == 0 { format!("{} in, all ready", players.len()) } else { format!("{} in · {waiting} still to press Ready", players.len()) };
+        p.text_align(&status, 80.0, 782.0, 44.0, ink, "left");
+        let teamed = host.setup.kind == crate::game::Kind::Traffic && players.len() >= 2;
+        let count = traffic::team_count(players.iter().filter(|p| p.online).count());
+        let cols = if teamed { count } else { 10 };
+        let mut filled = vec![0usize; cols];
         for (i, pl) in players.iter().enumerate().take(40) {
-            let rows = players.len().div_ceil(cols);
-            let gap = if rows > 3 { 62.0 } else { 80.0 };
-            let x = 80.0 + (i % cols) as f64 * 178.0;
-            let y = 822.0 + (i / cols) as f64 * gap;
-            p.alpha(if pl.online { 1.0 } else { 0.35 });
-            let color = COLORS[pl.id as usize % 8];
-            p.round_rect(x, y, 166.0, gap - 12.0, 16.0, color);
-            p.label(&pl.name, x + 83.0, y + (gap - 12.0) / 2.0, 27.0, "#ffffff", &art::shade(color, -0.55));
+            // A big team spreads over two columns so the names stay readable.
+            let lines = players.len().div_ceil(count.max(1)) + 1;
+            let sub = if lines > 5 { 2 } else { 1 };
+            let (col, x, row, rows) = if teamed {
+                let t = host.teams.get(&pl.id).copied().unwrap_or(0).min(cols - 1);
+                filled[t] += 1;
+                let k = filled[t] - 1;
+                let column = (W - 160.0) / cols as f64;
+                (t, 80.0 + t as f64 * column + (k % sub) as f64 * column / sub as f64, k / sub, lines.div_ceil(sub))
+            } else {
+                (i % cols, 80.0 + (i % cols) as f64 * 178.0, i / cols, players.len().div_ceil(cols))
+            };
+            let width = if teamed { (W - 160.0) / cols as f64 / sub as f64 } else { 178.0 };
+            let gap = if teamed { (210.0 / rows.max(1) as f64).min(52.0) } else if rows > 3 { 62.0 } else { 80.0 };
+            let y = if teamed { 860.0 } else { 822.0 } + row as f64 * gap;
+            let color = if teamed { traffic::team_color(col) } else { COLORS[pl.id as usize % 8] };
+            let ready = pl.bot || pl.ready || Some(pl.id) == host.seat;
+            p.alpha(if !pl.online { 0.25 } else if ready { 1.0 } else { 0.55 });
+            let pop = if ready { 0.0 } else { (self.t * 3.0 + i as f64).sin() * 2.0 };
+            p.round_rect(x, y + pop, width - 12.0, gap - 8.0, 14.0, color);
+            p.label(&pl.name, x + (width - 12.0) / 2.0, y + pop + (gap - 8.0) / 2.0, 27.0_f64.min(gap * 0.55), "#ffffff", &art::shade(color, -0.55));
+            if ready && pl.online {
+                p.circle(x + width - 16.0, y + 2.0, 12.0, "#46a758");
+                p.text("✓", x + width - 16.0, y + 3.0, 18.0, "#ffffff");
+            }
+        }
+        if teamed {
+            for t in 0..count {
+                p.text_align(TEAM_NAMES[t], 80.0 + t as f64 * (W - 160.0) / count as f64, 836.0, 30.0, traffic::team_color(t), "left");
+            }
         }
         p.alpha(1.0);
     }
@@ -556,7 +729,7 @@ impl Scene {
             art::rocket(p, rx + jitter, ry, 2.2, 0.0, if flying { 0.5 + 0.5 * (self.t * 30.0).sin().abs() } else { 0.0 });
             if flying && self.rand() < 0.8 {
                 let dx = self.rand() * 60.0 - 30.0;
-                self.particles.push(Particle { x: rx + dx, y: ry + 260.0, vx: dx * 2.0, vy: 320.0, gravity: 0.0, size: 26.0, life: 0.8, max: 0.8, color: "#c9c4d455".into() });
+                self.particles.push(Particle { x: rx + dx, y: ry + 260.0, vx: dx * 2.0, vy: 320.0, gravity: 0.0, size: 26.0, life: 0.8, max: 0.8, color: "#c9c4d455".into(), glyph: None });
             }
         }
         self.header(p, "Rocket Escape", "", "#ffffff");

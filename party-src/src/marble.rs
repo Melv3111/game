@@ -243,6 +243,10 @@ impl Marbles {
         m.gate = gate;
         let points = ((n + 1 - place + m.stars * STAR_POINTS) as i32 + gate).max(0) as u32;
         m.score += points * twice;
+        let (x, text) = (m.x, if gate >= 10 { "Jackpot" } else if gate < 0 { "Ouch" } else { "In" });
+        self.fx.push(Fx::Sfx(if gate >= 10 { "jackpot" } else if gate < 0 { "sad" } else { "finish" }));
+        self.fx.push(Fx::Pop { x, y: FINISH - 90.0, text });
+        let m = &self.marbles[i];
         if place <= 3 {
             let medal = ["🥇", "🥈", "🥉"][place as usize - 1];
             self.fx.push(Fx::Callout(format!("{medal} {}", m.name)));
@@ -251,6 +255,7 @@ impl Marbles {
 
     fn step(&mut self, dt: f32) {
         self.clock += dt;
+        let mut near = vec![];
         for m in self.marbles.iter_mut().filter(|m| m.place.is_none()) {
             m.vy += GRAVITY * dt;
             let speed = m.vx.hypot(m.vy);
@@ -298,6 +303,11 @@ impl Marbles {
                 m.vx += (bx - m.x) / d * pull * dt;
                 m.vy += (by - m.y) / d * pull * dt;
             }
+            for &(bx, by, _, kind) in &self.bumpers {
+                if (bx - m.x).hypot(by - m.y) < BUMPER_R + MARBLE_R + 2.0 {
+                    near.push((kind, bx, by));
+                }
+            }
             for &l in &self.ledges {
                 let (x, y) = nearest(l, m.x, m.y);
                 bounce(m, x, y, MARBLE_R + 7.0, 0.45, 0.0);
@@ -306,6 +316,12 @@ impl Marbles {
                 let (sin, cos) = (self.clock * s.speed).sin_cos();
                 let t = ((m.x - s.x) * cos + (m.y - s.y) * sin).clamp(-s.len, s.len);
                 bounce(m, s.x + cos * t, s.y + sin * t, MARBLE_R + 8.0, 0.5, s.speed.abs() * t.abs() * 0.5);
+            }
+        }
+        for (kind, x, y) in near {
+            self.fx.push(Fx::Sfx(["spring", "launcher", "warp"][kind as usize % 3]));
+            if kind < 2 {
+                self.fx.push(Fx::Hit { x, y });
             }
         }
         for i in 0..self.marbles.len() {
@@ -352,7 +368,8 @@ impl Marbles {
                 let (x, y) = self.stars.remove(k);
                 m.stars += 1;
                 self.fx.push(Fx::Hit { x, y });
-                self.fx.push(Fx::Tick);
+                self.fx.push(Fx::Sfx("star"));
+                self.fx.push(Fx::Pop { x, y, text: "+5" });
             }
             if m.y >= FINISH {
                 self.finish(i);
@@ -463,6 +480,8 @@ impl Game for Marbles {
                 m.vy = 750.0;
                 m.vx = self.rng.range(-380.0, 380.0);
                 let (x, y) = (m.x, m.y);
+                self.fx.push(Fx::Sfx("zap"));
+                self.fx.push(Fx::Pop { x, y, text: "Kick" });
                 self.fx.push(Fx::Burst { x, y });
             }
             (Phase::Color, Action::Choose(n)) if (*n as usize) < COLORS.len() => {
@@ -620,9 +639,15 @@ impl Game for Marbles {
         v
     }
 
+    /// Bots aim for the best gate by way of a star, trap whoever leads,
+    /// and save their kick for when they are headed somewhere bad.
     fn bot_act(&mut self, id: u32) {
+        let Some(m) = self.marbles.iter().find(|m| m.id == id) else { return };
         if self.phase == Phase::Drop {
-            if self.rng.f() < 0.004 {
+            let gate = self.gates[((m.x / W * 5.0) as usize).min(4)];
+            let low = m.y > FINISH * 0.65;
+            let stuck = m.vx.abs() + m.vy.abs() < 60.0;
+            if m.boost && m.place.is_none() && (stuck || (low && gate <= 0)) && self.rng.f() < 0.05 {
                 self.act(id, &Action::Choose(BOOST));
             }
             return;
@@ -630,14 +655,24 @@ impl Game for Marbles {
         if self.rng.f() > 0.03 {
             return;
         }
-        let Some(m) = self.marbles.iter().find(|m| m.id == id) else { return };
         let action = match self.phase {
             Phase::Color if !m.colored => Action::Choose(self.rng.below(COLORS.len()) as u32),
-            Phase::Aim if m.start.is_none() => Action::Spot(self.rng.range(40.0, W - 40.0) as u16, 100),
+            Phase::Aim if m.start.is_none() => {
+                let best = (0..5).max_by_key(|&k| self.gates[k]).unwrap_or(2);
+                let mut x = (best as f32 + 0.5) * W / 5.0;
+                if !self.stars.is_empty() {
+                    let star = self.stars[self.rng.below(self.stars.len())];
+                    x = x * 0.5 + star.0 * 0.5;
+                }
+                x += self.rng.range(-140.0, 140.0);
+                Action::Spot(x.clamp(40.0, W - 40.0) as u16, 100)
+            }
             Phase::Bumper if m.bumper.is_none() => {
-                let kind = GADGET + self.rng.below(3) as u32;
+                let rival = self.marbles.iter().filter(|o| o.id != id && o.start.is_some()).max_by_key(|o| o.score);
+                let x = rival.and_then(|o| o.start).unwrap_or(W / 2.0) + self.rng.range(-120.0, 120.0);
+                let kind = GADGET + if self.rng.f() < 0.6 { 2 } else { self.rng.below(2) as u32 };
                 self.act(id, &Action::Choose(kind));
-                Action::Spot(self.rng.range(50.0, W - 50.0) as u16, self.rng.range(300.0, FINISH - 150.0) as u16)
+                Action::Spot(x.clamp(50.0, W - 50.0) as u16, self.rng.range(450.0, FINISH - 350.0) as u16)
             }
             _ => return,
         };

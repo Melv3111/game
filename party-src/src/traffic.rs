@@ -147,6 +147,10 @@ impl Traffic {
             }
         }
         self.fx.push(Fx::Drumroll);
+        self.fx.push(Fx::Sfx(if self.jammed.iter().any(|&j| j) { "honk" } else { "engine" }));
+        if !self.blocked.is_empty() {
+            self.fx.push(Fx::Sfx("barrier"));
+        }
         self.phase = Phase::Reveal;
         self.left = REVEAL_SECS;
         self.age = 0.0;
@@ -297,14 +301,30 @@ impl Game for Traffic {
         v
     }
 
+    /// Bots split their team across the roads so nobody piles onto one,
+    /// and save the roadblock for a leader who is pulling away.
     fn bot_act(&mut self, id: u32) {
-        let r = self.rng.f();
-        if r < 0.03 && self.drivers.iter().any(|d| d.id == id && d.road.is_none()) {
-            let n = self.rng.below(3) as u32;
+        if self.phase != Phase::Pick || self.rng.f() >= 0.03 {
+            return;
+        }
+        let Some(d) = self.drivers.iter().find(|d| d.id == id) else { return };
+        let (team, road) = (d.team, d.road);
+        let seat = self.drivers.iter().filter(|m| m.team == team).position(|m| m.id == id).unwrap_or(0);
+        if road.is_none() {
+            const PLAN: [u32; 10] = [0, 1, 2, 1, 0, 1, 2, 0, 1, 2];
+            let mut n = PLAN[(seat + team * 3 + self.turn as usize) % PLAN.len()];
+            if self.rng.f() < 0.15 {
+                n = self.rng.below(3) as u32;
+            }
             self.act(id, &Action::Choose(n));
-        } else if r > 0.999 {
-            let n = BLOCK + self.rng.below(3) as u32;
-            self.act(id, &Action::Choose(n));
+        }
+        if seat == 0 {
+            if let Some(l) = self.leader().filter(|&l| l != team) {
+                if self.teams[l].pos - self.teams[team].pos > 2.5 && self.rng.f() < 0.5 {
+                    let road = if self.rng.f() < 0.6 { 0 } else { 1 };
+                    self.act(id, &Action::Choose(BLOCK + road));
+                }
+            }
         }
     }
 

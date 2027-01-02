@@ -16,11 +16,19 @@ pub enum Action {
     Spot(u16, u16),
     /// "Find me": point this player out on the big screen.
     Find,
+    /// Toggles "I'm ready" between games.
+    ReadyUp,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
 pub enum ToHost {
-    Hello { name: String, token: String },
+    Hello {
+        name: String,
+        token: String,
+        /// Sent by the lobby joiner: this seat plays itself.
+        #[serde(default)]
+        bot: bool,
+    },
     Act(Action),
 }
 

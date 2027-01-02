@@ -24,6 +24,12 @@ pub enum Fx {
     Drumroll,
     Clash,
     Fanfare,
+    /// A sound effect by name (see glue.js).
+    Sfx(&'static str),
+    /// Words that float up from a spot.
+    Pop { x: f32, y: f32, text: &'static str },
+    /// A hand that flies to pieces.
+    Shards { x: f32, y: f32, glyph: &'static str },
 }
 
 pub trait Game {

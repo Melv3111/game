@@ -338,6 +338,7 @@ impl Royale {
         let hit = m.stats().hit * (1.0 + 0.4 * m.count(FISTS));
         self.monsters[i].charged = false;
         self.fx.push(Fx::Callout(format!("{name}: {}", SPECIALS[body].0)));
+        self.fx.push(Fx::Sfx(["slam", "zap", "needles"][body % 3]));
         let near = |g: &Royale, reach: f32| -> Vec<usize> {
             (0..g.monsters.len())
                 .filter(|&j| j != i && g.monsters[j].alive && (g.monsters[j].x - x).hypot(g.monsters[j].y - y) < reach)
@@ -731,6 +732,7 @@ impl Royale {
             }
         }
         self.fx.push(Fx::Clash);
+        self.fx.push(Fx::Sfx(["smash", "block", "grab", "super"][a.max(b) as usize % 4]));
         self.enter(Phase::Reveal, REVEAL_SECS);
     }
 
@@ -875,6 +877,8 @@ impl Game for Royale {
     }
 
     /// Bots pick at random, so one person can try the whole game.
+    /// Bots build toward combos, pick a plan that fits their health, press the
+    /// special when it will land, and read their rival in the showdown.
     fn bot_act(&mut self, id: u32) {
         let r = self.rng.f();
         let mine = self.monster(id).map(|m| (m.ready, m.alive, m.picked));
@@ -888,24 +892,59 @@ impl Game for Royale {
                 self.act(id, &action);
             }
             (Phase::Upgrade, Some((_, true, false))) if r < 0.05 => {
-                let plan = STANCE + self.rng.below(STANCES.len()) as u32;
-                self.act(id, &Action::Choose(plan));
-                let hurt = self.monster(id).is_some_and(|m| m.hp < m.max_hp() * 0.4);
-                let n = self.rng.below(3) as u8;
-                let action = if hurt { Action::Choose(REST) } else { Action::Upgrade(n) };
+                let Some(m) = self.monster(id) else { return };
+                let health = m.hp / m.max_hp();
+                let mut best = (0u8, -1);
+                for (n, &u) in m.offer.iter().enumerate() {
+                    let mut score = 0;
+                    for c in &COMBOS {
+                        let other = if c.0 == u { Some(c.1) } else if c.1 == u { Some(c.0) } else { None };
+                        if let Some(o) = other {
+                            score = score.max(if m.upgrades.contains(&o) { 3 } else { 1 });
+                        }
+                    }
+                    if score > best.1 {
+                        best = (n as u8, score);
+                    }
+                }
+                // Hunter, Vulture or Turtle, by how healthy it is.
+                let plan = if health > 0.75 { 4 } else if health > 0.45 { 3 } else { 2 };
+                self.act(id, &Action::Choose(STANCE + plan));
+                let action = if health < 0.35 { Action::Choose(REST) } else { Action::Upgrade(best.0) };
                 self.act(id, &action);
             }
-            (Phase::Fight, Some((_, true, _))) if r < 0.006 => self.unleash(id),
+            (Phase::Fight, Some((_, true, _))) if r < 0.03 => {
+                let Some(m) = self.monster(id) else { return };
+                let others = self.monsters.iter().filter(|o| o.alive && o.id != id);
+                let good = if m.body == 1 {
+                    others.map(|o| o.hp).fold(f32::MAX, f32::min) < m.stats().hit * 3.5
+                } else {
+                    others.filter(|o| (o.x - m.x).hypot(o.y - m.y) < 240.0).count() >= 2
+                };
+                if good || self.age > 12.0 {
+                    self.unleash(id);
+                }
+            }
             (Phase::Move, _) if r < 0.03 && self.showdown.pair.contains(&id) => {
-                let n = self.rng.below(4) as u8;
+                let side = usize::from(self.showdown.pair[1] == id);
+                let seen = &self.showdown.history[1 - side];
+                let favourite = (0..3u8).max_by_key(|&mv| seen.iter().filter(|&&s| s == mv).count()).unwrap_or(0);
+                let behind = self.showdown.score[1 - side] > self.showdown.score[side];
+                let n = if !self.showdown.used_super[side] && (behind || self.rng.f() < 0.2) {
+                    SUPER
+                } else if !seen.is_empty() && self.rng.f() < 0.65 {
+                    // Block beats Smash, Grab beats Block, Smash beats Grab.
+                    (favourite + 1) % 3
+                } else {
+                    self.rng.below(3) as u8
+                };
                 self.act(id, &Action::Move(n));
             }
             (_, Some((_, false, _))) if r < 0.02 => {
                 let backed = self.backing.get(&id).and_then(|&t| self.monster(t)).is_some_and(|m| m.alive);
                 if !backed {
-                    let live: Vec<u32> = self.monsters.iter().filter(|m| m.alive).map(|m| m.id).collect();
-                    if !live.is_empty() {
-                        let t = live[self.rng.below(live.len())];
+                    let strongest = self.monsters.iter().filter(|m| m.alive).max_by(|a, b| a.hp.total_cmp(&b.hp)).map(|m| m.id);
+                    if let Some(t) = strongest {
                         self.act(id, &Action::Back(t));
                     }
                 } else if self.phase == Phase::Fight && r < 0.002 {

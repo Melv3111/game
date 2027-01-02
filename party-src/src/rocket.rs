@@ -91,6 +91,7 @@ impl Rocket {
         self.crash = (0.96 / (1.0 - self.rng.f())).clamp(1.0, MAX_MULT);
         self.phase = Phase::Fly;
         self.age = 0.0;
+        self.fx.push(Fx::Sfx("launch"));
     }
 
     fn bail(&mut self, i: usize) {
@@ -101,6 +102,7 @@ impl Rocket {
         r.bailed = Some(self.mult);
         r.points += (r.bet as f32 * self.mult) as u32;
         let n = self.rng.f();
+        self.fx.push(Fx::Sfx("coin"));
         self.fx.push(Fx::Chute { x: 760.0 + n * 400.0, y: 520.0, name: r.name.clone() });
     }
 
@@ -222,14 +224,27 @@ impl Game for Rocket {
         v
     }
 
+    /// Bots bet by where they stand: leaders play safe, stragglers gamble.
     fn bot_act(&mut self, id: u32) {
         let r = self.rng.f();
         let Some(i) = self.riders.iter().position(|x| x.id == id) else { return };
         match self.phase {
             Phase::Bet if self.riders[i].bet == 0 && r < 0.03 => {
-                let n = self.rng.below(BETS.len()) as u32;
-                self.riders[i].auto = 1.1 + self.rng.f() * self.rng.f() * 6.0;
-                self.act(id, &Action::Choose(n));
+                let mine = self.riders[i].points;
+                let ahead = self.riders.iter().filter(|x| x.points > mine).count();
+                let share = ahead as f32 / self.riders.len().max(1) as f32;
+                let last = self.round >= self.rounds;
+                let (n, low, spread) = if share < 0.15 {
+                    (0, 1.3, 0.8)
+                } else if last {
+                    (BETS.len() - 1, 1.8, 2.5)
+                } else if share > 0.6 {
+                    (2, 1.8, 2.2)
+                } else {
+                    (1, 1.5, 1.4)
+                };
+                self.riders[i].auto = low + self.rng.f() * self.rng.f() * spread;
+                self.act(id, &Action::Choose(n as u32));
             }
             Phase::Fly if self.mult >= self.riders[i].auto => self.bail(i),
             _ => {}

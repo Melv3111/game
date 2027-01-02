@@ -2,6 +2,14 @@
 
 pub const MAX_PLAYERS: usize = 40;
 
+/// What bots are called, so they pass for guests.
+pub const BOT_NAMES: [&str; 44] = [
+    "Andrea", "Miguel", "Bianca", "Joshua", "Trisha", "Carlo", "Nicole", "Paolo", "Jasmine", "Rafael", "Kyla",
+    "Marco", "Sofia", "Gab", "Althea", "Enzo", "Denise", "Jerome", "Patricia", "Kenji", "Mika", "Daniel",
+    "Yna", "Vince", "Camille", "Josh", "Ella", "Nathan", "Rhea", "Adrian", "Liza", "Ken", "Francine",
+    "Luis", "Angel", "Iggy", "Bea", "Renz", "Dana", "Chino", "Mara", "Theo", "Pia", "Migs",
+];
+
 #[derive(Clone)]
 pub struct Player {
     pub id: u32,
@@ -10,6 +18,8 @@ pub struct Player {
     pub token: String,
     pub online: bool,
     pub bot: bool,
+    /// Has pressed Ready for the next game.
+    pub ready: bool,
 }
 
 #[derive(Default)]
@@ -53,17 +63,32 @@ impl Lobby {
             token: token.into(),
             online: true,
             bot: false,
+            ready: false,
         });
         Some(self.next)
     }
 
-    pub fn add_bot(&mut self) {
-        let n = self.players.iter().filter(|p| p.bot).count() + 1;
-        if let Some(id) = self.join(&format!("Bot {n}"), "") {
-            if let Some(p) = self.players.iter_mut().find(|p| p.id == id) {
-                p.bot = true;
+    /// Adds a bot called `name`, or the first free name from `pick` onwards.
+    pub fn add_bot(&mut self, name: &str, pick: usize) -> Option<u32> {
+        let free = (0..BOT_NAMES.len())
+            .map(|k| BOT_NAMES[(pick + k) % BOT_NAMES.len()])
+            .find(|n| !self.players.iter().any(|p| p.name.eq_ignore_ascii_case(n)));
+        let name = if name.trim().is_empty() { free.unwrap_or("Guest") } else { name };
+        // Never takes over the seat of someone who dropped out.
+        let away: Vec<u32> = self.players.iter().filter(|p| !p.online).map(|p| p.id).collect();
+        for p in self.players.iter_mut().filter(|p| away.contains(&p.id)) {
+            p.online = true;
+        }
+        let id = self.join(name, "");
+        for p in self.players.iter_mut() {
+            if away.contains(&p.id) {
+                p.online = false;
             }
         }
+        if let Some(p) = self.players.iter_mut().find(|p| Some(p.id) == id) {
+            p.bot = true;
+        }
+        id
     }
 
     pub fn set_offline(&mut self, id: u32) {

@@ -7,7 +7,7 @@ use crate::view::{Action, Dot, Pad, View};
 
 pub const W: f32 = 1920.0;
 pub const H: f32 = 1080.0;
-const PICK_SECS: f32 = 16.0;
+const PICK_SECS: f32 = 30.0;
 const POWER: u32 = 30;
 const SWITCH: u32 = 50;
 
@@ -373,15 +373,22 @@ impl Rps {
                     let (x, y) = (self.pieces[loser].x, self.pieces[loser].y);
                     self.pieces[loser].shield = false;
                     self.pieces[loser].safe = 1.0;
+                    self.fx.push(Fx::Sfx("shield"));
+                    self.fx.push(Fx::Pop { x, y, text: "Blocked" });
                     self.fx.push(Fx::Burst { x, y });
                     continue;
                 }
                 let bomb = self.pieces[loser].bomb;
                 let killer = self.pieces[winner].owner;
+                let (hand, beaten) = (self.pieces[winner].hand as usize, self.pieces[loser].hand as usize);
+                let (x, y) = (self.pieces[loser].x, self.pieces[loser].y);
+                self.fx.push(Fx::Sfx(["thud", "rustle", "snip"][hand % 3]));
+                self.fx.push(Fx::Shards { x, y, glyph: HANDS[beaten % 3] });
                 self.kill(loser, killer);
                 if bomb && self.quota > 0 && self.alive() > 2 && !self.pieces[winner].dead {
                     let (x, y) = (self.pieces[winner].x, self.pieces[winner].y);
                     let bomber = self.pieces[loser].owner;
+                    self.fx.push(Fx::Sfx("bomb"));
                     self.fx.push(Fx::Burst { x, y });
                     self.kill(winner, bomber);
                 }
@@ -402,6 +409,7 @@ impl Rps {
                 self.fighters[k].bounty = true;
                 let who = self.fighters[k].name.clone();
                 self.fx.push(Fx::Callout(format!("{who} took the crown")));
+                self.fx.push(Fx::Sfx("crown"));
             }
         }
         if self.fighters[f].lives == 0 {
@@ -433,7 +441,9 @@ impl Rps {
                 p.hand = (n - SWITCH) as u8;
                 (p.x, p.y)
             }).collect();
+            self.fx.push(Fx::Sfx("switch"));
             for (x, y) in mine {
+                self.fx.push(Fx::Pop { x, y, text: "Switch" });
                 self.fx.push(Fx::Burst { x, y });
             }
         }
@@ -703,13 +713,33 @@ impl Game for Rps {
         v
     }
 
+    /// Bots throw two different hands, keep away from the edges, take the best
+    /// power, and switch hands when what is closing in would beat them.
     fn bot_act(&mut self, id: u32) {
         let Some(i) = self.find(id) else { return };
         if self.phase == Phase::Bounce {
-            let roll = self.rng.f();
-            if roll < 0.002 {
-                let n = SWITCH + self.rng.below(3) as u32;
-                self.act(id, &Action::Choose(n));
+            if self.fighters[i].lives == 0 || !self.fighters[i].switch || self.rng.f() >= 0.03 {
+                return;
+            }
+            let mine: Vec<&Piece> = self.pieces.iter().filter(|p| p.owner == id && !p.dead).collect();
+            let team = self.fighters[i].team;
+            let mut score = [0.0f32; 3];
+            let mut now = 0.0f32;
+            for p in &mine {
+                for o in self.pieces.iter().filter(|o| !o.dead && o.owner != id && (o.x - p.x).hypot(o.y - p.y) < 280.0) {
+                    if self.teams && self.find(o.owner).is_some_and(|k| self.fighters[k].team == team) {
+                        continue;
+                    }
+                    let worth = |h: u8| if self.wins(h, o.hand) { 1.0 } else if self.wins(o.hand, h) { -1.5 } else { 0.0 };
+                    for h in 0..3 {
+                        score[h] += worth(h as u8);
+                    }
+                    now += worth(p.hand);
+                }
+            }
+            let best = (0..3).max_by(|&a, &b| score[a].total_cmp(&score[b])).unwrap_or(0);
+            if score[best] - now >= 2.0 {
+                self.act(id, &Action::Choose(SWITCH + best as u32));
             }
             return;
         }
@@ -717,7 +747,10 @@ impl Game for Rps {
             return;
         }
         if self.phase == Phase::Pick && self.fighters[i].power.is_none() && self.fighters[i].lives > 0 {
-            let power = self.fighters[i].offer[self.rng.below(2)];
+            const RANK: [u8; 6] = [JOKER, SHIELD, GHOST, BOMB, TURBO, GIANT];
+            let offer = self.fighters[i].offer;
+            let rank = |p: u8| RANK.iter().position(|&r| r == p).unwrap_or(9);
+            let power = if rank(offer[0]) < rank(offer[1]) { offer[0] } else { offer[1] };
             self.act(id, &Action::Choose(POWER + power as u32));
         }
         let f = &self.fighters[i];
@@ -725,9 +758,14 @@ impl Game for Rps {
             Phase::Pick if f.lives > 0 => {
                 let k = f.slot.min(f.lives as usize - 1);
                 let action = if f.spots[k].is_none() {
-                    Action::Spot(self.rng.range(20.0, W - 20.0) as u16, self.rng.range(20.0, H - 40.0) as u16)
+                    Action::Spot(self.rng.range(W * 0.18, W * 0.82) as u16, self.rng.range(H * 0.18, H * 0.8) as u16)
                 } else if f.picks[k].is_none() {
-                    Action::Choose(self.rng.below(3) as u32)
+                    let other = f.picks[1 - k.min(1)];
+                    let mut hand = self.rng.below(3) as u8;
+                    if other == Some(hand) {
+                        hand = (hand + 1 + self.rng.below(2) as u8) % 3;
+                    }
+                    Action::Choose(hand as u32)
                 } else {
                     return;
                 };
